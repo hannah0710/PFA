@@ -1,0 +1,17 @@
+[project]
+name = "low-turnover-tracker"
+version = "0.1.0"
+description = "Low-turnover stock tracking dashboard backend"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlmodel>=0.0.22",
+    "aiosqlite>=0.20",
+    "openpyxl>=3.1",
+    "python-multipart>=0.0.9",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
