@@ -1,29 +1,15 @@
 <script lang="ts">
 	import type { Product } from '$lib/types';
-	import { formatCurrency, formatNumber } from '$lib/utils';
+	import { base } from '$app/paths';
+	import { formatCurrency, formatNumber, totalValue, changeRatio } from '$lib/utils';
 	import { productImageUrl } from '$lib/api';
+	import { t } from '$lib/i18n.svelte';
 
 	let { products }: { products: Product[] } = $props();
 
 	type SortKey = 'sku' | 'us_stock' | 'us_value' | 'cn_stock' | 'cn_value' | 'total_value' | 'change';
 	let sortKey: SortKey = $state('sku');
 	let sortAsc = $state(true);
-
-	function totalValue(p: Product): number {
-		const s = p.latest_snapshot;
-		if (!s) return 0;
-		return (s.us_stock_value ?? 0) + (s.china_stock_value ?? 0);
-	}
-
-	function changeRatio(p: Product): number | null {
-		const s = p.latest_snapshot;
-		const prev = p.previous_snapshot;
-		if (!s || !prev) return null;
-		const curr = (s.us_stock_value ?? 0) + (s.china_stock_value ?? 0);
-		const old = (prev.us_stock_value ?? 0) + (prev.china_stock_value ?? 0);
-		if (old === 0) return null;
-		return ((curr - old) / old) * 100;
-	}
 
 	function formatChange(ratio: number | null): string {
 		if (ratio === null) return '—';
@@ -74,29 +60,29 @@
 		<table class="table">
 			<thead>
 				<tr>
-					<th>Img</th>
+					<th>{t('col_img')}</th>
 					<th style="cursor:pointer;user-select:none" onclick={() => toggleSort('sku')}>
-						SKU{sortIcon('sku')}
+						{t('col_sku')}{sortIcon('sku')}
 					</th>
 					<th style="text-align:right;cursor:pointer;user-select:none" onclick={() => toggleSort('us_stock')}>
-						US Stock{sortIcon('us_stock')}
+						{t('field_us_stock')}{sortIcon('us_stock')}
 					</th>
 					<th style="text-align:right;cursor:pointer;user-select:none" onclick={() => toggleSort('us_value')}>
-						US Value{sortIcon('us_value')}
+						{t('col_us_value')}{sortIcon('us_value')}
 					</th>
 					<th style="text-align:right;cursor:pointer;user-select:none" onclick={() => toggleSort('cn_stock')}>
-						CN Stock{sortIcon('cn_stock')}
+						{t('col_cn_stock')}{sortIcon('cn_stock')}
 					</th>
 					<th style="text-align:right;cursor:pointer;user-select:none" onclick={() => toggleSort('cn_value')}>
-						CN Value{sortIcon('cn_value')}
+						{t('col_cn_value')}{sortIcon('cn_value')}
 					</th>
 					<th style="text-align:right;cursor:pointer;user-select:none" onclick={() => toggleSort('total_value')}>
-						Total Value{sortIcon('total_value')}
+						{t('field_total_value')}{sortIcon('total_value')}
 					</th>
 					<th style="text-align:right;cursor:pointer;user-select:none" onclick={() => toggleSort('change')}>
-						Change{sortIcon('change')}
+						{t('col_change')}{sortIcon('change')}
 					</th>
-					<th>Tag</th>
+					<th>{t('col_tag')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -114,7 +100,7 @@
 							{/if}
 						</td>
 						<td>
-							<a href="/products/{product.sku}">{product.sku}</a>
+							<a href="{base}/products/{product.sku}">{product.sku}</a>
 						</td>
 						<td style="text-align:right">{formatNumber(s?.us_stock)}</td>
 						<td style="text-align:right">{formatCurrency(s?.us_stock_value)}</td>
@@ -124,7 +110,7 @@
 						<td style="text-align:right;font-weight:500;color:{changeColor(change)}">{formatChange(change)}</td>
 						<td>
 							{#if product.is_brooklyn}
-								<span class="tag tag-accent">Brooklyn Office Only</span>
+								<span class="tag tag-accent">{t('brooklyn_only_tag')}</span>
 							{/if}
 						</td>
 					</tr>

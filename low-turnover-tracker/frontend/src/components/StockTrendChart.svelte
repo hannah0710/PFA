@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { Chart, LineController, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Legend, Filler } from 'chart.js';
 	import type { TrendPoint } from '$lib/types';
+	import { t, i18n } from '$lib/i18n.svelte';
 
 	Chart.register(LineController, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Legend, Filler);
 
@@ -9,35 +10,31 @@
 	let canvas: HTMLCanvasElement;
 	let chart: Chart | null = null;
 
+	$effect(() => {
+		i18n.locale; // track locale so chart labels update on switch
+		if (!chart) return;
+		chart.data.datasets[0].label = t('card_total_stock_units');
+		chart.update();
+	});
+
 	onMount(() => {
 		const textColor = '#201f1d';
 		const accent = '#b68235';
-		const muted = '#d7d3d3';
 
 		chart = new Chart(canvas, {
 			type: 'line',
 			data: {
-				labels: trends.map(t => t.snapshot_date),
+				labels: trends.map(tp => tp.snapshot_date),
 				datasets: [
 					{
-						label: 'US Stock',
-						data: trends.map(t => t.total_us_stock),
+						label: t('card_total_stock_units'),
+						data: trends.map(tp => tp.total_us_stock + tp.total_china_stock),
 						borderColor: accent,
 						backgroundColor: 'rgba(182,130,53,0.10)',
 						tension: 0.3,
 						fill: true,
 						pointRadius: 3,
 						pointBackgroundColor: accent,
-					},
-					{
-						label: 'China Stock',
-						data: trends.map(t => t.total_china_stock),
-						borderColor: muted,
-						backgroundColor: 'rgba(215,211,211,0.15)',
-						tension: 0.3,
-						fill: true,
-						pointRadius: 3,
-						pointBackgroundColor: muted,
 					}
 				]
 			},
@@ -46,10 +43,7 @@
 				maintainAspectRatio: false,
 				plugins: {
 					legend: {
-						labels: {
-							font: { family: "'Lora', serif", size: 12 },
-							color: textColor,
-						}
+						display: false,
 					},
 					tooltip: {
 						titleFont: { family: "'Lora', serif" },
@@ -86,12 +80,12 @@
 </script>
 
 <div class="card elev-sm">
-	<div class="card-kicker">Stock Trend</div>
-	<div style="font-family:var(--font-heading);font-weight:600;font-size:17px;margin-bottom:8px">Stock value over time</div>
+	<div class="card-kicker">{t('card_stock_trend')}</div>
+	<div style="font-family:var(--font-heading);font-weight:600;font-size:17px;margin-bottom:8px">{t('title_stock_value_over_time')}</div>
 	<div style="height:180px">
 		<canvas bind:this={canvas}></canvas>
 	</div>
 	{#if trends.length <= 1}
-		<p class="text-muted" style="margin-top:8px;text-align:center">Import more snapshots to see trends</p>
+		<p class="text-muted" style="margin-top:8px;text-align:center">{t('empty_trends')}</p>
 	{/if}
 </div>

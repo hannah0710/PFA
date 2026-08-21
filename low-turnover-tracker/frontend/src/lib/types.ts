@@ -8,6 +8,16 @@ export interface Snapshot {
 	china_stock: number | null;
 	china_fob_cost: number | null;
 	china_stock_value: number | null;
+
+	ethel_current_stock: number | null;
+	heller_current_stock: number | null;
+	vernon_current_stock: number | null;
+	ethel_expected_stock: number | null;
+	heller_expected_stock: number | null;
+	vernon_expected_stock: number | null;
+	pending_transfer_stock: number | null;
+	in_production_stock: number | null;
+	api_last_updated: string | null;
 }
 
 export interface Product {
@@ -17,6 +27,7 @@ export interface Product {
 	image_filename: string | null;
 	latest_snapshot: Snapshot | null;
 	previous_snapshot: Snapshot | null;
+	baseline_snapshot: Snapshot | null;
 }
 
 export interface ProductDetail extends Product {
@@ -37,6 +48,7 @@ export interface Summary {
 	total_china_value: number;
 	total_stock: number;
 	total_value: number;
+	last_refreshed_at: string | null;
 }
 
 export interface TrendPoint {
@@ -53,4 +65,12 @@ export interface GoalProgress {
 	target_value: number;
 	deadline: string;
 	value_reduction_pct: number;
+}
+
+export interface ImportResult {
+	status: string;
+	snapshot_date: string;
+	products_imported: number;
+	products_created: number;
+	skus_not_found: string[];
 }

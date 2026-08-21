@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
@@ -17,6 +17,16 @@ class SnapshotOut(BaseModel):
     china_fob_cost: Optional[float] = None
     china_stock_value: Optional[float] = None
 
+    ethel_current_stock: Optional[int] = None
+    heller_current_stock: Optional[int] = None
+    vernon_current_stock: Optional[int] = None
+    ethel_expected_stock: Optional[int] = None
+    heller_expected_stock: Optional[int] = None
+    vernon_expected_stock: Optional[int] = None
+    pending_transfer_stock: Optional[int] = None
+    in_production_stock: Optional[int] = None
+    api_last_updated: Optional[datetime] = None
+
 
 class ProductOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -27,6 +37,7 @@ class ProductOut(BaseModel):
     image_filename: Optional[str] = None
     latest_snapshot: Optional[SnapshotOut] = None
     previous_snapshot: Optional[SnapshotOut] = None
+    baseline_snapshot: Optional[SnapshotOut] = None
 
 
 class ProductDetail(ProductOut):
@@ -47,6 +58,7 @@ class SummaryOut(BaseModel):
     total_china_value: float
     total_stock: int
     total_value: float
+    last_refreshed_at: Optional[datetime] = None
 
 
 class TrendPoint(BaseModel):
@@ -63,3 +75,15 @@ class GoalProgress(BaseModel):
     target_value: float
     deadline: str
     value_reduction_pct: float
+
+
+class ImportRequest(BaseModel):
+    sku_list: Optional[list[str]] = None
+
+
+class ImportResult(BaseModel):
+    status: str
+    snapshot_date: date
+    products_imported: int
+    products_created: int
+    skus_not_found: list[str] = []

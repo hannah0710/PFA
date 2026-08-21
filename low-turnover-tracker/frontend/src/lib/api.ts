@@ -1,10 +1,27 @@
-import type { Product, ProductDetail, Snapshot, SnapshotDate, Summary, TrendPoint, GoalProgress } from './types';
+import type { Product, ProductDetail, Snapshot, SnapshotDate, Summary, TrendPoint, GoalProgress, ImportResult } from './types';
 
-const BASE = 'http://localhost:8000';
+// Defaults to '' (same-origin, relative /api/... paths) so production works
+// behind an Nginx reverse proxy with no CORS involved. Local dev overrides
+// this via frontend/.env (VITE_API_BASE=http://127.0.0.1:8000), since the
+// dev server and backend run on different ports.
+const BASE = import.meta.env.VITE_API_BASE ?? '';
 
 async function fetchJson<T>(path: string): Promise<T> {
 	const res = await fetch(`${BASE}${path}`);
 	if (!res.ok) throw new Error(`API error: ${res.status}`);
+	return res.json();
+}
+
+export async function triggerWarehouseImport(): Promise<ImportResult> {
+	const res = await fetch(`${BASE}/api/snapshots/import`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({})
+	});
+	if (!res.ok) {
+		const body = await res.json().catch(() => null);
+		throw new Error(body?.detail ?? `API error: ${res.status}`);
+	}
 	return res.json();
 }
 

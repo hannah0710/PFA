@@ -2,12 +2,21 @@
 	import { onMount } from 'svelte';
 	import { Chart, LineController, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Legend } from 'chart.js';
 	import type { Snapshot } from '$lib/types';
+	import { t, i18n } from '$lib/i18n.svelte';
 
 	Chart.register(LineController, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Legend);
 
 	let { snapshots, sku }: { snapshots: Snapshot[]; sku: string } = $props();
 	let canvas: HTMLCanvasElement;
 	let chart: Chart | null = null;
+
+	$effect(() => {
+		i18n.locale; // track locale so chart labels update on switch
+		if (!chart) return;
+		chart.data.datasets[0].label = t('field_us_stock');
+		chart.data.datasets[1].label = t('field_china_stock');
+		chart.update();
+	});
 
 	onMount(() => {
 		const textColor = '#201f1d';
@@ -20,14 +29,14 @@
 				labels: snapshots.map(s => s.snapshot_date),
 				datasets: [
 					{
-						label: 'US Stock',
+						label: t('field_us_stock'),
 						data: snapshots.map(s => s.us_stock ?? 0),
 						borderColor: accent,
 						pointBackgroundColor: accent,
 						tension: 0.3,
 					},
 					{
-						label: 'China Stock',
+						label: t('field_china_stock'),
 						data: snapshots.map(s => s.china_stock ?? 0),
 						borderColor: muted,
 						pointBackgroundColor: muted,
@@ -78,12 +87,12 @@
 </script>
 
 <div class="card elev-sm">
-	<div class="card-kicker">Stock Value History</div>
-	<div style="font-family:var(--font-heading);font-weight:600;font-size:17px;margin-bottom:8px">Stock History — {sku}</div>
+	<div class="card-kicker">{t('card_stock_value_history')}</div>
+	<div style="font-family:var(--font-heading);font-weight:600;font-size:17px;margin-bottom:8px">{t('title_stock_history', { sku })}</div>
 	<div style="height:200px">
 		<canvas bind:this={canvas}></canvas>
 	</div>
 	{#if snapshots.length <= 1}
-		<p class="text-muted" style="margin-top:8px;text-align:center">Import more snapshots to see history</p>
+		<p class="text-muted" style="margin-top:8px;text-align:center">{t('empty_history')}</p>
 	{/if}
 </div>

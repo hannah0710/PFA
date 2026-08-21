@@ -1,10 +1,12 @@
+from datetime import timezone
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.database import get_session
-from app.models import Product, StockSnapshot
+from app.models import ImportLog, Product, StockSnapshot
 from app.schemas import SummaryOut, TrendPoint, GoalProgress
 
 router = APIRouter(prefix="/api/metrics", tags=["metrics"])
@@ -15,6 +17,13 @@ SEGMENT_TARGETS = {
 }
 
 
+# The xlsx's stock quantities came from an unreliable manual count and were
+# never written as a snapshot (see IMPLEMENTATION_PLAN.md "Baseline
+# correction") — only "warehouse_api" snapshots represent real stock levels,
+# so every metrics query is scoped to that source.
+_REAL_STOCK_SOURCE = "warehouse_api"
+
+
 def _apply_segment_filter(stmt, segment: str):
     """Join with Product and filter by segment if brooklyn."""
     stmt = stmt.join(Product, StockSnapshot.product_id == Product.id)
@@ -23,13 +32,28 @@ def _apply_segment_filter(stmt, segment: str):
     return stmt
 
 
+async def _get_last_refreshed_at(session: AsyncSession):
+    """Timestamp of the most recent warehouse API import, for display on the dashboard."""
+    stmt = select(func.max(ImportLog.import_date)).where(ImportLog.source == _REAL_STOCK_SOURCE)
+    result = await session.execute(stmt)
+    last_refreshed_at = result.scalar()
+    # SQLite doesn't preserve tzinfo across storage, but ImportLog.import_date
+    # is always written as UTC (see models.py) — reattach it so the API
+    # response is unambiguous for clients.
+    if last_refreshed_at is not None and last_refreshed_at.tzinfo is None:
+        last_refreshed_at = last_refreshed_at.replace(tzinfo=timezone.utc)
+    return last_refreshed_at
+
+
 @router.get("/summary", response_model=SummaryOut)
 async def get_summary(
     segment: str = Query("united_scents"),
     session: AsyncSession = Depends(get_session),
 ):
     # Get the latest snapshot date
-    date_stmt = select(func.max(StockSnapshot.snapshot_date))
+    date_stmt = select(func.max(StockSnapshot.snapshot_date)).where(
+        StockSnapshot.source == _REAL_STOCK_SOURCE
+    )
     date_result = await session.execute(date_stmt)
     latest_date = date_result.scalar()
 
@@ -39,6 +63,7 @@ async def get_summary(
             total_us_stock=0, total_us_value=0.0,
             total_china_stock=0, total_china_value=0.0,
             total_stock=0, total_value=0.0,
+            last_refreshed_at=await _get_last_refreshed_at(session),
         )
 
     # Count products based on segment
@@ -59,7 +84,10 @@ async def get_summary(
         func.coalesce(func.sum(StockSnapshot.us_stock_value), 0.0),
         func.coalesce(func.sum(StockSnapshot.china_stock), 0),
         func.coalesce(func.sum(StockSnapshot.china_stock_value), 0.0),
-    ).where(StockSnapshot.snapshot_date == latest_date)
+    ).where(
+        StockSnapshot.snapshot_date == latest_date,
+        StockSnapshot.source == _REAL_STOCK_SOURCE,
+    )
     agg_stmt = _apply_segment_filter(agg_stmt, segment)
     agg_result = await session.execute(agg_stmt)
     row = agg_result.one()
@@ -75,6 +103,7 @@ async def get_summary(
         total_china_value=cn_value,
         total_stock=us_stock + cn_stock,
         total_value=us_value + cn_value,
+        last_refreshed_at=await _get_last_refreshed_at(session),
     )
 
 
@@ -91,6 +120,7 @@ async def get_trends(
             func.coalesce(func.sum(StockSnapshot.china_stock), 0),
             func.coalesce(func.sum(StockSnapshot.china_stock_value), 0.0),
         )
+        .where(StockSnapshot.source == _REAL_STOCK_SOURCE)
         .group_by(StockSnapshot.snapshot_date)
         .order_by(StockSnapshot.snapshot_date.asc())
     )
@@ -117,7 +147,7 @@ async def get_goal_progress(
     dates_stmt = select(
         func.min(StockSnapshot.snapshot_date),
         func.max(StockSnapshot.snapshot_date),
-    )
+    ).where(StockSnapshot.source == _REAL_STOCK_SOURCE)
     dates_result = await session.execute(dates_stmt)
     first_date, latest_date = dates_result.one()
 
@@ -136,7 +166,10 @@ async def get_goal_progress(
         stmt = select(
             func.coalesce(func.sum(StockSnapshot.us_stock_value), 0.0)
             + func.coalesce(func.sum(StockSnapshot.china_stock_value), 0.0),
-        ).where(StockSnapshot.snapshot_date == snap_date)
+        ).where(
+            StockSnapshot.snapshot_date == snap_date,
+            StockSnapshot.source == _REAL_STOCK_SOURCE,
+        )
         stmt = _apply_segment_filter(stmt, segment)
         result = await session.execute(stmt)
         row = result.one()

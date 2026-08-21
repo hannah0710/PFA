@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+data/*.db
+static/images/*
+!static/images/.gitkeep
+
+# Secrets
+.env
+.env.*
+!.env.example

@@ -1,13 +1,20 @@
-"""Seed the database from the xlsx file."""
+"""Seed the database's product roster and cost reference data from the xlsx file.
+
+The xlsx is only used here for: which SKUs to track, is_brooklyn, product
+images, and cost (us_landing_cost / china_fob_cost — the warehouse API never
+returns cost, see IMPLEMENTATION_PLAN.md "Warehouse API Integration"). Stock
+*quantities* in the xlsx come from a manual count and are not trustworthy
+enough to seed as a tracking baseline, so no StockSnapshot is created here —
+the first real stock levels come from the warehouse API refresh instead.
+"""
 
 import asyncio
-from datetime import date
 
 from sqlmodel import select
 
 from app.config import XLSX_PATH, IMAGES_DIR
 from app.database import engine, init_db, async_session
-from app.models import Product, StockSnapshot, ImportLog
+from app.models import Product
 from app.services.xlsx_parser import parse_xlsx, map_images_to_skus
 
 
@@ -33,41 +40,19 @@ async def seed():
     sku_images = map_images_to_skus(XLSX_PATH, IMAGES_DIR)
     print(f"  Extracted {len(sku_images)} images")
 
-    # Seed database
-    snapshot_date = date(2024, 7, 29)  # Date from the filename
-
     async with async_session() as session:
         for rec in records:
             product = Product(
                 sku=rec.sku,
                 is_brooklyn=rec.is_brooklyn,
                 image_filename=sku_images.get(rec.sku),
+                us_landing_cost=rec.us_landing_cost,
+                china_fob_cost=rec.china_fob_cost,
             )
             session.add(product)
-            await session.flush()  # Get the product.id
-
-            snapshot = StockSnapshot(
-                product_id=product.id,
-                snapshot_date=snapshot_date,
-                source="xlsx_import",
-                us_stock=rec.us_stock,
-                us_landing_cost=rec.us_landing_cost,
-                us_stock_value=rec.us_stock_value,
-                china_stock=rec.china_stock,
-                china_fob_cost=rec.china_fob_cost,
-                china_stock_value=rec.china_stock_value,
-            )
-            session.add(snapshot)
-
-        log = ImportLog(
-            source=str(XLSX_PATH),
-            snapshot_date=snapshot_date,
-            products_imported=len(records),
-        )
-        session.add(log)
         await session.commit()
 
-    print(f"Seeded {len(records)} products with snapshots.")
+    print(f"Seeded {len(records)} products. Run a warehouse API refresh to get the first stock snapshot.")
 
 
 if __name__ == "__main__":

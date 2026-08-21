@@ -26,7 +26,7 @@ build:
 
 # Install all dependencies
 install:
-	cd backend && uv venv && uv pip install fastapi "uvicorn[standard]" sqlmodel aiosqlite openpyxl python-multipart greenlet
+	cd backend && uv venv && uv pip install fastapi "uvicorn[standard]" sqlmodel aiosqlite openpyxl python-multipart greenlet httpx python-dotenv apscheduler
 	cd frontend && npm install
 
 # Clean generated files

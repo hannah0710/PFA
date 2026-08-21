@@ -14,6 +14,11 @@ from app.schemas import ProductOut, ProductDetail, SnapshotOut
 
 router = APIRouter(prefix="/api/products", tags=["products"])
 
+# The xlsx's stock quantities came from an unreliable manual count and were
+# never written as a snapshot (see IMPLEMENTATION_PLAN.md "Baseline
+# correction") — only "warehouse_api" snapshots represent real stock levels.
+_REAL_STOCK_SOURCE = "warehouse_api"
+
 
 @router.get("", response_model=list[ProductOut])
 async def list_products(
@@ -35,20 +40,21 @@ async def list_products(
     result = await session.execute(stmt)
     products = result.scalars().all()
 
-    # Fetch latest two snapshots for each product
+    # Fetch full snapshot history (ascending) for each product: oldest is the
+    # baseline, newest is latest, one before that is previous.
     out = []
     for p in products:
         snap_stmt = (
             select(StockSnapshot)
-            .where(StockSnapshot.product_id == p.id)
-            .order_by(StockSnapshot.snapshot_date.desc())
-            .limit(2)
+            .where(StockSnapshot.product_id == p.id, StockSnapshot.source == _REAL_STOCK_SOURCE)
+            .order_by(StockSnapshot.snapshot_date.asc())
         )
         snap_result = await session.execute(snap_stmt)
         snaps = snap_result.scalars().all()
 
-        latest = SnapshotOut.model_validate(snaps[0]) if len(snaps) >= 1 else None
-        previous = SnapshotOut.model_validate(snaps[1]) if len(snaps) >= 2 else None
+        baseline = SnapshotOut.model_validate(snaps[0]) if snaps else None
+        latest = SnapshotOut.model_validate(snaps[-1]) if snaps else None
+        previous = SnapshotOut.model_validate(snaps[-2]) if len(snaps) >= 2 else None
 
         out.append(
             ProductOut(
@@ -58,6 +64,7 @@ async def list_products(
                 image_filename=p.image_filename,
                 latest_snapshot=latest,
                 previous_snapshot=previous,
+                baseline_snapshot=baseline,
             )
         )
     return out
@@ -73,8 +80,8 @@ async def get_product(sku: str, session: AsyncSession = Depends(get_session)):
 
     snap_stmt = (
         select(StockSnapshot)
-        .where(StockSnapshot.product_id == product.id)
-        .order_by(StockSnapshot.snapshot_date.desc())
+        .where(StockSnapshot.product_id == product.id, StockSnapshot.source == _REAL_STOCK_SOURCE)
+        .order_by(StockSnapshot.snapshot_date.asc())
     )
     snap_result = await session.execute(snap_stmt)
     snapshots = snap_result.scalars().all()
@@ -84,7 +91,7 @@ async def get_product(sku: str, session: AsyncSession = Depends(get_session)):
         sku=product.sku,
         is_brooklyn=product.is_brooklyn,
         image_filename=product.image_filename,
-        latest_snapshot=SnapshotOut.model_validate(snapshots[0]) if snapshots else None,
+        latest_snapshot=SnapshotOut.model_validate(snapshots[-1]) if snapshots else None,
         snapshots=[SnapshotOut.model_validate(s) for s in snapshots],
     )
 
@@ -99,7 +106,7 @@ async def get_product_history(sku: str, session: AsyncSession = Depends(get_sess
 
     snap_stmt = (
         select(StockSnapshot)
-        .where(StockSnapshot.product_id == product.id)
+        .where(StockSnapshot.product_id == product.id, StockSnapshot.source == _REAL_STOCK_SOURCE)
         .order_by(StockSnapshot.snapshot_date.asc())
     )
     snap_result = await session.execute(snap_stmt)

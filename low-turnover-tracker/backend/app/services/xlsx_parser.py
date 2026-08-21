@@ -126,6 +126,17 @@ def parse_xlsx(xlsx_path: Path) -> list[SkuRecord]:
     return final
 
 
+def get_tracked_skus(xlsx_path: Path) -> dict[str, bool]:
+    """Canonical SKU roster: {sku: is_brooklyn}, read straight from the source xlsx.
+
+    This is the source of truth for "which SKUs do we track" — the warehouse
+    API refresh queries exactly this list on every run, never the DB's Product
+    table. To track a new SKU, add a row to the xlsx; it's picked up on the
+    next refresh with no other change needed.
+    """
+    return {rec.sku: rec.is_brooklyn for rec in parse_xlsx(xlsx_path)}
+
+
 def extract_images(xlsx_path: Path, output_dir: Path) -> dict[int, str]:
     """Extract product images from xlsx and map to row numbers.
 
