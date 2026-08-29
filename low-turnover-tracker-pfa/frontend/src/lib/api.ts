@@ -25,9 +25,8 @@ export async function triggerWarehouseImport(): Promise<ImportResult> {
 	return res.json();
 }
 
-export function getProducts(params?: { brooklyn_only?: boolean; search?: string; sort_by?: string }): Promise<Product[]> {
+export function getProducts(params?: { search?: string; sort_by?: string }): Promise<Product[]> {
 	const sp = new URLSearchParams();
-	if (params?.brooklyn_only) sp.set('brooklyn_only', 'true');
 	if (params?.search) sp.set('search', params.search);
 	if (params?.sort_by) sp.set('sort_by', params.sort_by);
 	const qs = sp.toString();
@@ -46,17 +45,9 @@ export function getSnapshotDates(): Promise<SnapshotDate[]> {
 	return fetchJson('/api/snapshots');
 }
 
-export function getSummary(segment = 'united_scents'): Promise<Summary> {
-	return fetchJson(`/api/metrics/summary?segment=${segment}`);
-}
-
-export function getTrends(segment = 'united_scents'): Promise<TrendPoint[]> {
-	return fetchJson(`/api/metrics/trends?segment=${segment}`);
-}
-
-export function getGoalProgress(segment = 'united_scents'): Promise<GoalProgress> {
-	return fetchJson(`/api/metrics/goal-progress?segment=${segment}`);
-}
+export function getSummary(): Promise<Summary> { return fetchJson('/api/metrics/summary'); }
+export function getTrends(): Promise<TrendPoint[]> { return fetchJson('/api/metrics/trends'); }
+export function getGoalProgress(): Promise<GoalProgress> { return fetchJson('/api/metrics/goal-progress'); }
 
 export function productImageUrl(sku: string): string {
 	return `${BASE}/api/products/${encodeURIComponent(sku)}/image`;

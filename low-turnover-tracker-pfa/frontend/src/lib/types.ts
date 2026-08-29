@@ -23,7 +23,7 @@ export interface Snapshot {
 export interface Product {
 	id: number;
 	sku: string;
-	is_brooklyn: boolean;
+	origin_country: string | null;
 	image_filename: string | null;
 	latest_snapshot: Snapshot | null;
 	previous_snapshot: Snapshot | null;
@@ -41,7 +41,6 @@ export interface SnapshotDate {
 
 export interface Summary {
 	total_skus: number;
-	brooklyn_skus: number;
 	total_us_stock: number;
 	total_us_value: number;
 	total_china_stock: number;
