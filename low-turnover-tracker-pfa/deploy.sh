@@ -29,6 +29,8 @@ rsync -az -e "ssh -i ${SSH_KEY}" \
   --exclude='backend/static/images/' \
   --exclude='.claude/' \
   --exclude='.DS_Store' \
+  --exclude='产品库存信息.xlsx' \
+  --exclude='docs/' \
   ./ "${SSH_HOST}:${APP_DIR}/"
 
 cat <<EOF

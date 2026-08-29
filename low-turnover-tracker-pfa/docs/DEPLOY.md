@@ -1,5 +1,13 @@
 # Deploy — `us.pfaworld.com/pfa-sales-monitor`
 
+> **LIVE since 2026-08-29** at <https://us.pfaworld.com/pfa-sales-monitor/>.
+> Backend: `low-turnover-tracker-pfa-backend.service` on `127.0.0.1:8001` (Python
+> 3.12 venv). Nginx: three `location` blocks added to the existing
+> `/etc/nginx/sites-available/low-turnover-tracker` server block (backup at
+> `…low-turnover-tracker.bak-20260829-115934` on the box). The United Scents app
+> at `/perfume-sales-monitor` (`:8000`) was verified unaffected. For routine
+> updates jump to §7.
+
 This app follows the **VPS Deployment Runbook** (bare Ubuntu VPS, systemd backend,
 Nginx static frontend, certbot TLS). This file fills in the app-specific bits and
 the one thing the runbook doesn't cover: living **under a sub-path on a domain
