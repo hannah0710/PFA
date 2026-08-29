@@ -9,11 +9,9 @@
 	let loading = $state(true);
 	let error: string | null = $state(null);
 	let search = $state('');
-	let brooklynOnly = $state(false);
 
 	let filtered = $derived.by(() => {
 		let list = products;
-		if (brooklynOnly) list = list.filter(p => p.is_brooklyn);
 		if (search.trim()) {
 			const q = search.trim().toLowerCase();
 			list = list.filter(p => p.sku.toLowerCase().includes(q));
@@ -49,16 +47,6 @@
 			placeholder={t('search_placeholder')}
 			bind:value={search}
 		/>
-		<div class="seg" role="radiogroup" aria-label="Filter">
-			<label class="seg-opt">
-				<input type="radio" name="bkfilter" checked={!brooklynOnly} onchange={() => brooklynOnly = false} />
-				{t('filter_all')}
-			</label>
-			<label class="seg-opt">
-				<input type="radio" name="bkfilter" checked={brooklynOnly} onchange={() => brooklynOnly = true} />
-				{t('filter_brooklyn_only')}
-			</label>
-		</div>
 	</div>
 </div>
 

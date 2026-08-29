@@ -14,9 +14,6 @@
 	let allProducts: Product[] = $state([]);
 	let loading = $state(true);
 	let error: string | null = $state(null);
-	let segment = $state<'brooklyn' | 'united_scents'>('united_scents');
-
-	let moversProducts = $derived(segment === 'brooklyn' ? allProducts.filter((p) => p.is_brooklyn) : allProducts);
 
 	function formatLastRefreshed(iso: string | null): string {
 		if (!iso) return t('never_refreshed');
@@ -34,9 +31,9 @@
 		error = null;
 		try {
 			[summary, trends, progress, allProducts] = await Promise.all([
-				getSummary(segment),
-				getTrends(segment),
-				getGoalProgress(segment),
+				getSummary(),
+				getTrends(),
+				getGoalProgress(),
 				getProducts(),
 			]);
 		} catch (e) {
@@ -49,13 +46,6 @@
 	onMount(() => {
 		fetchData();
 	});
-
-	function switchSegment(seg: 'brooklyn' | 'united_scents') {
-		if (seg !== segment) {
-			segment = seg;
-			fetchData();
-		}
-	}
 </script>
 
 <svelte:head>
@@ -68,16 +58,6 @@
 		<p class="text-muted" style="margin:0">{t('dashboard_subtitle')}</p>
 		<p class="text-muted" style="margin:4px 0 0;font-size:12px">{t('refresh_schedule')} · {refreshStatus}</p>
 	</div>
-	<div class="seg" role="radiogroup" aria-label="Segment">
-		<label class="seg-opt">
-			<input type="radio" name="segment" checked={segment === 'united_scents'} onchange={() => switchSegment('united_scents')} />
-			United Scents
-		</label>
-		<label class="seg-opt">
-			<input type="radio" name="segment" checked={segment === 'brooklyn'} onchange={() => switchSegment('brooklyn')} />
-			Brooklyn Office
-		</label>
-	</div>
 </div>
 
 {#if loading}
@@ -88,12 +68,12 @@
 	<div style="background:rgba(220,60,60,0.08);color:#b91c1c;padding:var(--space-4);border-radius:var(--radius-md)">{error}</div>
 {:else if summary && progress}
 	<div style="display:flex;flex-direction:column;gap:var(--space-3)">
-		<SummaryCards {summary} {segment} />
+		<SummaryCards {summary} />
 
 		<ProgressGauge {progress} />
 
 		<StockTrendChart {trends} />
 
-		<MoversSection products={moversProducts} />
+		<MoversSection products={allProducts} />
 	</div>
 {/if}

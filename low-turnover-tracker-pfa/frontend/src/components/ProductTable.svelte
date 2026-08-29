@@ -82,7 +82,7 @@
 					<th style="text-align:right;cursor:pointer;user-select:none" onclick={() => toggleSort('change')}>
 						{t('col_change')}{sortIcon('change')}
 					</th>
-					<th>{t('col_tag')}</th>
+					<th>{t('col_origin')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -108,11 +108,7 @@
 						<td style="text-align:right">{formatCurrency(s?.china_stock_value)}</td>
 						<td style="text-align:right;font-weight:600">{formatCurrency((s?.us_stock_value ?? 0) + (s?.china_stock_value ?? 0))}</td>
 						<td style="text-align:right;font-weight:500;color:{changeColor(change)}">{formatChange(change)}</td>
-						<td>
-							{#if product.is_brooklyn}
-								<span class="tag tag-accent">{t('brooklyn_only_tag')}</span>
-							{/if}
-						</td>
+						<td>{product.origin_country && product.origin_country !== '0' ? product.origin_country : '—'}</td>
 					</tr>
 				{/each}
 			</tbody>

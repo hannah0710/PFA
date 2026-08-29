@@ -54,6 +54,7 @@ const translations = {
 		label_deadline: 'Deadline: by {date} · ',
 		status_on_track: 'On track',
 		status_behind_pace: 'Behind pace',
+		goal_not_configured: 'Goal target not set yet.',
 
 		card_stock_trend: 'Stock Trend',
 		title_stock_value_over_time: 'Stock value over time',
@@ -128,6 +129,7 @@ const translations = {
 		label_deadline: '截止日期：{date} · ',
 		status_on_track: '进度正常',
 		status_behind_pace: '进度落后',
+		goal_not_configured: '尚未设置目标值。',
 
 		card_stock_trend: '库存趋势',
 		title_stock_value_over_time: '库存价值变化趋势',

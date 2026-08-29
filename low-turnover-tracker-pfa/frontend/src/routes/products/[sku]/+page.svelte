@@ -13,7 +13,7 @@
 	let loading = $state(true);
 	let error: string | null = $state(null);
 
-	let sku = $derived(page.params.sku);
+	let sku = $derived(page.params.sku ?? '');
 
 	onMount(async () => {
 		try {
@@ -46,8 +46,8 @@
 
 		<div style="display:flex;align-items:center;gap:10px">
 			<h1 style="margin:0;font-size:28px">{product.sku}</h1>
-			{#if product.is_brooklyn}
-				<span class="tag tag-accent">Brooklyn</span>
+			{#if product.origin_country && product.origin_country !== '0'}
+				<span class="tag tag-neutral">{product.origin_country}</span>
 			{/if}
 		</div>
 
