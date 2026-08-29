@@ -17,6 +17,10 @@ CORS_ORIGINS = [
     "http://localhost:5174",
     "http://localhost:5175",
     "http://localhost:4173",
+    # Production: the SPA is served same-origin behind nginx (which reverse-proxies
+    # /pfa-sales-monitor/api -> this app), so CORS isn't strictly needed there, but
+    # keep the origin allow-listed for any direct browser calls.
+    "https://us.pfaworld.com",
 ]
 
 # Warehouse APIs — one yunshu-api token for both. See the plan's "Context" section.

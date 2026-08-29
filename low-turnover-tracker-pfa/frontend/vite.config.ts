@@ -19,9 +19,9 @@ export default defineConfig(({ command }) => ({
 			// /products/[sku] that can't be known at build time.
 			adapter: adapter({ fallback: 'index.html' }),
 
-			// Production is served from https://us.pfaworld.com/low-turnover-tracker, not
+			// Production is served from https://us.pfaworld.com/pfa-sales-monitor, not
 			// the domain root — but keep local dev at '/' so `npm run dev` stays convenient.
-			paths: { base: command === 'build' ? '/low-turnover-tracker' : '' }
+			paths: { base: command === 'build' ? '/pfa-sales-monitor' : '' }
 		})
 	]
 }));

@@ -1,10 +1,12 @@
+import { base } from '$app/paths';
 import type { Product, ProductDetail, Snapshot, SnapshotDate, Summary, TrendPoint, GoalProgress, ImportResult } from './types';
 
-// Defaults to '' (same-origin, relative /api/... paths) so production works
-// behind an Nginx reverse proxy with no CORS involved. Local dev overrides
-// this via frontend/.env (VITE_API_BASE=http://127.0.0.1:8000), since the
-// dev server and backend run on different ports.
-const BASE = import.meta.env.VITE_API_BASE ?? '';
+// In production the app is served under a sub-path (SvelteKit `base`, e.g.
+// "/pfa-sales-monitor") and Nginx reverse-proxies `<base>/api/...` to the
+// backend — so API calls must carry that same prefix. Local dev overrides it
+// via frontend/.env (VITE_API_BASE=http://127.0.0.1:8000), since the dev
+// server and backend run on different ports and `base` is "".
+const BASE = import.meta.env.VITE_API_BASE ?? base;
 
 async function fetchJson<T>(path: string): Promise<T> {
 	const res = await fetch(`${BASE}${path}`);
