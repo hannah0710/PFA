@@ -14,7 +14,7 @@
 	<header style="border-bottom:1px solid var(--color-divider)">
 		<div class="nav">
 			<span class="nav-brand">
-				United Scents
+				PFA
 				<span style="color:var(--color-accent);font-family:var(--font-body);font-weight:400;font-size:13px;letter-spacing:0.04em;margin-left:8px;opacity:0.75">{t('app_subtitle')}</span>
 			</span>
 			<a href="{base}/" aria-current={page.url.pathname === base + '/' ? 'page' : undefined}>{t('nav_dashboard')}</a>

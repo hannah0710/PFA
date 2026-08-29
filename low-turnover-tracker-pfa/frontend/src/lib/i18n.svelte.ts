@@ -11,7 +11,7 @@ const translations = {
 		nav_products: 'Products',
 
 		dashboard_title: 'Dashboard',
-		dashboard_subtitle: 'Year-end goal: reduce low-turnover stock value across both segments.',
+		dashboard_subtitle: 'Year-end goal: reduce low-turnover stock value.',
 		refresh_schedule: 'Refreshes daily at 8:00 AM Pacific Time',
 		last_refreshed: 'Last refreshed {time}',
 		never_refreshed: 'not yet refreshed',
@@ -22,7 +22,6 @@ const translations = {
 		products_count: '{filtered} of {total} SKUs',
 		search_placeholder: 'Search SKU...',
 		filter_all: 'All',
-		filter_brooklyn_only: 'Brooklyn only',
 		loading_products: 'Loading products...',
 		error_load_products: 'Failed to load products',
 
@@ -41,8 +40,7 @@ const translations = {
 		field_china_fob_cost: 'Origin FOB Cost',
 		label_china_stock_value: 'Origin Stock Value',
 
-		skus_tracked: '{n} SKUs tracked',
-		skus_total_incl_brooklyn: '{n} SKUs total, incl. {b} Brooklyn',
+		skus_tracked_count: '{n} SKUs tracked',
 		card_total_skus: 'Total SKUs',
 		card_total_stock_units: 'Total Stock Units',
 		card_total_stock_value: 'Total Stock Value',
@@ -72,7 +70,7 @@ const translations = {
 		col_cn_value: 'Origin Value',
 		col_change: 'Change',
 		col_tag: 'Tag',
-		brooklyn_only_tag: 'Brooklyn Office Only',
+		col_origin: 'Origin',
 
 		movers_section_title: 'Top Movers & Slow Movers',
 		top_movers_title: 'Top Movers',
@@ -87,7 +85,7 @@ const translations = {
 		nav_products: '产品',
 
 		dashboard_title: '仪表盘',
-		dashboard_subtitle: '年度目标：降低两个业务线的低动销库存价值。',
+		dashboard_subtitle: '年度目标：降低低动销库存价值。',
 		refresh_schedule: '每日太平洋时间上午8点自动刷新',
 		last_refreshed: '上次刷新：{time}',
 		never_refreshed: '尚未刷新过',
@@ -98,7 +96,6 @@ const translations = {
 		products_count: '{total} 个中的 {filtered} 个 SKU',
 		search_placeholder: '搜索 SKU…',
 		filter_all: '全部',
-		filter_brooklyn_only: '仅 Brooklyn',
 		loading_products: '正在加载产品…',
 		error_load_products: '产品加载失败',
 
@@ -117,8 +114,7 @@ const translations = {
 		field_china_fob_cost: '产地离岸成本',
 		label_china_stock_value: '产地库存价值',
 
-		skus_tracked: '追踪 {n} 个 SKU',
-		skus_total_incl_brooklyn: '共 {n} 个 SKU，其中 {b} 个为 Brooklyn',
+		skus_tracked_count: '追踪 {n} 个 SKU',
 		card_total_skus: 'SKU 总数',
 		card_total_stock_units: '库存总数量',
 		card_total_stock_value: '库存总价值',
@@ -148,7 +144,7 @@ const translations = {
 		col_cn_value: '产地价值',
 		col_change: '变化',
 		col_tag: '标签',
-		brooklyn_only_tag: '仅 Brooklyn 办公室',
+		col_origin: '原产地',
 
 		movers_section_title: '库存变化排行',
 		top_movers_title: '去化榜',

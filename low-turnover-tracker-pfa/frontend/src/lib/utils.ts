@@ -16,7 +16,7 @@ export function changeRatio(p: Pick<Product, 'latest_snapshot' | 'previous_snaps
 	return ((curr - old) / old) * 100;
 }
 
-// Change vs. the initial (xlsx-imported) baseline snapshot, not the previous
+// Change vs. the initial (first warehouse-API) baseline snapshot, not the previous
 // one — used by Top/Slow Movers to show overall progress since tracking
 // started, matching the Value Reduction Goal gauge's framing. Negative =
 // stock value has dropped since baseline (good); positive = grown (bad).
