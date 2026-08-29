@@ -5,9 +5,10 @@
 
 	let { progress }: { progress: GoalProgress } = $props();
 
-	let needed = $derived(progress.initial_value - progress.target_value);
-	let achieved = $derived(progress.initial_value - progress.current_value);
-	let pct = $derived(needed > 0 ? Math.max(0, Math.min(100, achieved / needed * 100)) : 100);
+	// Trust the backend's computation (routers/metrics.py): it deliberately
+	// returns 0 — not 100 — when the target isn't below the baseline, so a
+	// mis-set target never reads as "goal met".
+	let pct = $derived(Math.max(0, Math.min(100, progress.value_reduction_pct)));
 
 	let deadlineLabel = $derived(() => {
 		const d = new Date(progress.deadline + 'T00:00:00');
