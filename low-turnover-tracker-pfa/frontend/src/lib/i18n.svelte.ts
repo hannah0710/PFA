@@ -21,7 +21,6 @@ const translations = {
 		products_title: 'Products',
 		products_count: '{filtered} of {total} SKUs',
 		search_placeholder: 'Search SKU...',
-		filter_all: 'All',
 		loading_products: 'Loading products...',
 		error_load_products: 'Failed to load products',
 
@@ -70,7 +69,6 @@ const translations = {
 		col_cn_stock: 'Origin Stock',
 		col_cn_value: 'Origin Value',
 		col_change: 'Change',
-		col_tag: 'Tag',
 		col_origin: 'Origin',
 
 		movers_section_title: 'Top Movers & Slow Movers',
@@ -96,7 +94,6 @@ const translations = {
 		products_title: '产品',
 		products_count: '{total} 个中的 {filtered} 个 SKU',
 		search_placeholder: '搜索 SKU…',
-		filter_all: '全部',
 		loading_products: '正在加载产品…',
 		error_load_products: '产品加载失败',
 
@@ -145,7 +142,6 @@ const translations = {
 		col_cn_stock: '产地库存',
 		col_cn_value: '产地价值',
 		col_change: '变化',
-		col_tag: '标签',
 		col_origin: '原产地',
 
 		movers_section_title: '库存变化排行',
