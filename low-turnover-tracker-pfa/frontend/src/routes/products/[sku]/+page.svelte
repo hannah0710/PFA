@@ -5,7 +5,7 @@
 	import { getProduct } from '$lib/api';
 	import { productImageUrl } from '$lib/api';
 	import { formatCurrency, formatNumber } from '$lib/utils';
-	import { t } from '$lib/i18n.svelte';
+	import { t, originLabel } from '$lib/i18n.svelte';
 	import type { ProductDetail } from '$lib/types';
 	import StockHistory from '../../../components/StockHistory.svelte';
 
@@ -47,7 +47,7 @@
 		<div style="display:flex;align-items:center;gap:10px">
 			<h1 style="margin:0;font-size:28px">{product.sku}</h1>
 			{#if product.origin_country && product.origin_country !== '0'}
-				<span class="tag tag-neutral">{product.origin_country}</span>
+				<span class="tag tag-neutral">{originLabel(product.origin_country)}</span>
 			{/if}
 		</div>
 

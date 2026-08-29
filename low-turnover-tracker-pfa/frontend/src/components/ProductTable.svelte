@@ -3,7 +3,7 @@
 	import { base } from '$app/paths';
 	import { formatCurrency, formatNumber, totalValue, changeRatio } from '$lib/utils';
 	import { productImageUrl } from '$lib/api';
-	import { t } from '$lib/i18n.svelte';
+	import { t, originLabel } from '$lib/i18n.svelte';
 
 	let { products }: { products: Product[] } = $props();
 
@@ -108,7 +108,7 @@
 						<td style="text-align:right">{formatCurrency(s?.china_stock_value)}</td>
 						<td style="text-align:right;font-weight:600">{formatCurrency((s?.us_stock_value ?? 0) + (s?.china_stock_value ?? 0))}</td>
 						<td style="text-align:right;font-weight:500;color:{changeColor(change)}">{formatChange(change)}</td>
-						<td>{product.origin_country && product.origin_country !== '0' ? product.origin_country : '—'}</td>
+						<td>{originLabel(product.origin_country)}</td>
 					</tr>
 				{/each}
 			</tbody>

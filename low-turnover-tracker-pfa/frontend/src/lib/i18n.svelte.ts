@@ -183,3 +183,31 @@ export function t(key: TranslationKey, params?: Record<string, string | number>)
 	}
 	return str;
 }
+
+// origin_country is stored raw from the source xlsx as a Simplified-Chinese
+// country name (and "0" where the cell was blank). Show English names in the
+// `en` locale, the original in `zh`, and "—" for missing.
+const ORIGIN_EN: Record<string, string> = {
+	中国: 'China',
+	美国: 'USA',
+	土耳其: 'Turkey',
+	印度: 'India',
+	加拿大: 'Canada',
+	越南: 'Vietnam',
+	加纳: 'Ghana',
+	波兰: 'Poland',
+	柬埔寨: 'Cambodia',
+	德国: 'Germany',
+	以色列: 'Israel',
+	西班牙: 'Spain',
+	巴西: 'Brazil',
+	哥伦比亚: 'Colombia',
+	匈牙利: 'Hungary',
+	中国台湾: 'Taiwan'
+};
+
+export function originLabel(origin: string | null | undefined): string {
+	if (!origin || origin === '0') return '—';
+	if (i18n.locale === 'en') return ORIGIN_EN[origin] ?? origin;
+	return origin;
+}
