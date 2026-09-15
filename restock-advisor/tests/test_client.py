@@ -171,3 +171,39 @@ def test_fetch_all_pages_until_exhausted():
 
     assert calls == [1, 2, 3]
     assert len(rows) == 6
+
+
+def test_a_transient_timeout_is_retried_and_can_still_succeed(monkeypatch):
+    """A full-catalog pull can be slow, not hung — one dropped read should not
+    surface as a crash if a retry gets a real answer."""
+    import restock_advisor.client as client_module
+
+    monkeypatch.setattr(client_module, "_RETRY_BACKOFF_SECONDS", 0)
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < client_module._MAX_ATTEMPTS:
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(200, json={"rows": [], "total": 0})
+
+    with _client_with(handler) as client:
+        rows, total = client.fetch_page(filter_={})
+
+    assert rows == []
+    assert total == 0
+    assert calls["n"] == client_module._MAX_ATTEMPTS
+
+
+def test_a_persistent_timeout_is_raised_after_the_retries_are_exhausted(monkeypatch):
+    import restock_advisor.client as client_module
+
+    monkeypatch.setattr(client_module, "_RETRY_BACKOFF_SECONDS", 0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with _client_with(handler) as client:
+        with pytest.raises(httpx.ReadTimeout):
+            client.fetch_page(filter_={})

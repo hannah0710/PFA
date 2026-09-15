@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
+import httpx
 import typer
 
 from restock_advisor import config
@@ -46,6 +47,18 @@ def _auth_message(exc: PfaApiError) -> str:
     if exc.is_auth_error:
         return "Session expired — run the command again and log in."
     return f"The API rejected the request — {exc}"
+
+
+def _network_message(exc: httpx.HTTPError) -> str:
+    # RestockClient already retries a timeout or dropped connection a couple
+    # of times on its own (see client.py) — reaching here means it gave up,
+    # most likely because a full, uncapped pull is a genuinely heavy query.
+    return (
+        f"Couldn't reach biz.pfa.com ({exc.__class__.__name__}: {exc}). "
+        "This can happen on a large, uncapped pull (no --top) if the query "
+        "takes too long, or from a flaky connection. Try again, or add "
+        "--top to pull a smaller slice first."
+    )
 
 
 def _login() -> str:
@@ -269,6 +282,9 @@ def _gather(
     except PfaApiError as exc:
         _fail(_auth_message(exc))
         raise
+    except httpx.HTTPError as exc:
+        _fail(_network_message(exc))
+        raise
 
     return rows, total, filter_, "biz.pfa.com live pull", arrivals
 
@@ -297,9 +313,11 @@ def _fetch_arrivals(
             raw[f"{product_id}|{warehouse}"] = client.fetch_expected_arrivals(
                 product_id, product.sku, product.warehouses[warehouse].warehouse_id
             )
-        except PfaApiError as exc:
+        except (PfaApiError, httpx.HTTPError) as exc:
             # One bad lookup shouldn't sink the run: without a date the rule
-            # falls back to locking stock on hand, and says so.
+            # falls back to locking stock on hand, and says so. (The client
+            # already retries a timeout a couple of times on its own — this
+            # only catches one that didn't recover.)
             typer.secho(
                 f"  arrival lookup failed for {product.sku} at {warehouse} ({exc})",
                 fg=typer.colors.YELLOW,
@@ -356,6 +374,9 @@ def dump_schema(
             batch, total = client.fetch_page(page=1, page_size=max(rows, 1))
     except PfaApiError as exc:
         _fail(_auth_message(exc))
+        raise
+    except httpx.HTTPError as exc:
+        _fail(_network_message(exc))
         raise
 
     payload = {"total": total, "rows": batch[:rows]}
