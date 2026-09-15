@@ -7,6 +7,12 @@ import openpyxl
 from restock_advisor.rank import active_count, rank_by_sales, top_n
 from restock_advisor.report.workbook import build_manifest, write_workbook
 from restock_advisor.rules import engine
+from restock_advisor.rules.priority import (
+    assess_priorities,
+    attention_tier_counts,
+    decision_tier_counts,
+    index_by_product_region,
+)
 from restock_advisor.wash import warehouse_names, wash_rows
 
 
@@ -95,6 +101,40 @@ def test_workbook_totals_match_their_warehouse_columns(tmp_path, raw_rows):
             for col in group_columns(label)
         )
         assert sheet.cell(row, locked_col).value == locked
+
+
+def test_manifest_priority_counts_surface_on_the_run_info_sheet(tmp_path, raw_rows):
+    """The counts printed to the console (cli.py) and the Run Info sheet are the
+    same dict — this just locks in that `build_manifest` actually writes it."""
+    products = top_n(wash_rows(raw_rows), 200)
+    warehouses = warehouse_names(products)
+    decisions = engine.run(products, warehouses)
+    priorities = assess_priorities(products, warehouses)
+    index = index_by_product_region(priorities)
+    action_tiers = decision_tier_counts(decisions, index)
+    attention_tiers = attention_tier_counts(priorities)
+    assert action_tiers or attention_tiers  # this fixture has real gaps
+
+    manifest = build_manifest(
+        products=products,
+        warehouses=warehouses,
+        total_available=1611,
+        active=active_count(products),
+        top_n=200,
+        filter_="{}",
+        source="test",
+        decisions=len(decisions),
+        priority_counts={
+            **{f"Actions {t}": n for t, n in action_tiers.items() if t},
+            **{f"Attention {t}": n for t, n in attention_tiers.items() if t},
+        },
+    )
+    path = write_workbook(
+        tmp_path / "decisions.xlsx", products, warehouses, decisions, manifest, priorities
+    )
+    run_info = openpyxl.load_workbook(path)["Run Info"]
+    fields = {run_info.cell(r, 1).value for r in range(2, run_info.max_row + 1)}
+    assert any(f.startswith("Priority — Actions") or f.startswith("Priority — Attention") for f in fields)
 
 
 def test_workbook_says_why_the_actions_sheet_is_empty(tmp_path, raw_rows):

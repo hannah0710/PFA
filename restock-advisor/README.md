@@ -260,6 +260,86 @@ marked in the **Check** column and the reason says `ETA unknown — verify the
 transport order`. Rare: on a recent pull, 0 of 91 shipments lacked a delivery
 date.
 
+### Priority tiers — PX / P0 / P1 / P2
+
+R1 and R2 answer "is there a gap, and can it be closed today" for every
+product, every run — on a top-200 pull that's routinely a couple hundred
+shortfalls a day, most of which can ride until tomorrow. `rules/priority.py`
+layers an urgency tier on top of each side (transfer, lock) so a reader can
+tell what needs a look *today*:
+
+| Tier | Meaning |
+|---|---|
+| **P0** | cover is critically low right now |
+| **P1** | worth doing today, not on fire |
+| **P2** | a real gap, but there's runway |
+| **PX** | a real gap, but the source side can't fix it — see below |
+| *(blank)* | no gap, or no sales in the last 7 days to size one against |
+
+```
+transfer_days = { P0: < 3,  P1: < 7,           P2: ≥ 7  }   (against R1's cover_days)
+lock_days     = { P0: < 14, P1: < 30,          P2: ≥ 30 }   (against R2's cover_days)
+```
+
+**PX — the lever doesn't fix it.** Before applying the day thresholds, each
+side checks whether its own source pool could cover even a week of sales if
+fully drained:
+
+```
+PX_SUPPLY_DAYS = 7
+
+transfer source = locked-but-not-yet-moved stock at the destination's supply
+                   chain (Heller then Ethel for NJ; CA for CA) — the same
+                   pool R1 draws `From WH` from
+lock source      = unlocked on-hand + unlocked incoming at the region's
+                   warehouses — what R2 would lock *next*, not what's
+                   already locked (that's coverage, not source)
+
+if source < PX_SUPPLY_DAYS × daily_demand:  PX, regardless of cover_days
+```
+
+A SKU can look critical by cover_days (2 days of stock left) and still be
+PX: if there's nothing left to transfer or lock, flagging it P0 just tells
+someone to go execute a move that solves nothing — the actual problem is
+upstream (nothing was bought, or nothing was locked yet). That's why PX
+ranks *last*, not first: `P0 > P1 > P2 > PX`. It isn't "more urgent than
+P0", it's "this lever doesn't fix it, look elsewhere (procurement, buying)."
+
+**PX is independent of the 10-case floor.** R1/R2's own `blocked_reason` /
+`MIN_..._CASES` floor is a *cost* judgment — is this movement worth the
+labor, given how small it is. PX asks a different question — would fully
+draining the source even matter. A move can be under the case floor and
+still be P0/P1/P2 (small floor, small demand, a real dent); a move can
+clear the floor and still be PX, if the case pack is just large relative to
+demand. `RegionPriority.needs_attention` (the case-floor question) and
+`.transfer_priority`/`.lock_priority` (the PX question) are deliberately
+two different properties — an earlier draft used a flat "50 pieces" and
+then a flat "10 cases" as the PX line before landing on the relative,
+velocity-scaled version above (moving the line to "however many pieces 7
+days of sales is" rather than a number that means something different for
+a fast SKU than a slow one).
+
+**Where it surfaces:**
+
+- **Actions sheet / HTML "Recommended actions"** — a `Priority` column, one
+  tier per decision row. Always P0/P1/P2 in practice: a decision only exists
+  when R1/R2 found something viable to draw on, and PX by definition means
+  they didn't. Sorted most-urgent-first.
+- **Attention sheet / HTML "Attention" panel** — the gaps that never reach
+  Actions because nothing was viable: one row per blocked side (transfer,
+  lock), with the gap size, `cover_days`, and the Chinese blocked-reason text
+  (`report/labels.py`). This can be P0/P1/P2 *or* PX — a gap blocked only by
+  the case floor (some source, just not enough to bother with today) still
+  shows its real day-count tier here; PX shows up when the source itself is
+  the problem.
+- **Run Info sheet / console summary** — tier counts for both Actions and
+  Attention (`Priority — Actions P0`, `Priority — Attention PX`, …), built by
+  `decision_tier_counts()` / `attention_tier_counts()` so the summary number
+  and the sheet it summarizes can't drift apart.
+
+A product with no gap on either side, or no sales in the last 7 days,
+contributes no `RegionPriority` row at all — not even a blank-priority one.
+
 ## Tests
 
 ```bash

@@ -17,6 +17,13 @@ from restock_advisor.report.html import write_html
 from restock_advisor.report.workbook import build_manifest, write_workbook
 from restock_advisor.rules import engine
 from restock_advisor.rules import lock_cover
+from restock_advisor.rules.priority import (
+    RANK,
+    assess_priorities,
+    attention_tier_counts,
+    decision_tier_counts,
+    index_by_product_region,
+)
 from restock_advisor.rules.retail_cover import blocked_summary
 from restock_advisor.wash import warehouse_names, wash_rows
 
@@ -101,6 +108,14 @@ def run(
         "lock": lock_cover.blocked_summary(ranked, warehouses, arrivals),
     }
 
+    # Urgency tiers, layered on top of the same R1/R2 assessments the engine
+    # just ran — see rules/priority.py for what PX means and why it isn't
+    # "more urgent than P0".
+    priorities = assess_priorities(ranked, warehouses, expected_arrivals=arrivals)
+    priority_index = index_by_product_region(priorities)
+    action_tiers = decision_tier_counts(decisions, priority_index)
+    attention_tiers = attention_tier_counts(priorities)
+
     manifest = build_manifest(
         products=ranked,
         warehouses=warehouses,
@@ -115,10 +130,14 @@ def run(
             for rule, reasons in skipped.items()
             for reason, count in sorted(reasons.items())
         },
+        priority_counts={
+            **{f"Actions {tier}": n for tier, n in action_tiers.items() if tier},
+            **{f"Attention {tier}": n for tier, n in attention_tiers.items() if tier},
+        },
     )
 
     xlsx_path = write_workbook(
-        run_dir / "decisions.xlsx", ranked, warehouses, decisions, manifest
+        run_dir / "decisions.xlsx", ranked, warehouses, decisions, manifest, priorities
     )
     html_path = write_html(
         run_dir / "report.html",
@@ -127,6 +146,7 @@ def run(
         source=source,
         total_available=total,
         active=active_count(ranked),
+        priorities=priorities,
     )
 
     active = active_count(ranked)
@@ -153,6 +173,15 @@ def run(
                 + f") · {sum(d.quantity or 0 for d in rows_for):,.0f} pcs",
                 fg=typer.colors.CYAN,
             )
+        if action_tiers:
+            typer.secho(
+                "    priority: "
+                + ", ".join(
+                    f"{n} {tier}"
+                    for tier, n in sorted(action_tiers.items(), key=lambda kv: RANK[kv[0]])
+                ),
+                fg=typer.colors.CYAN,
+            )
         review = [d for d in decisions if d.needs_review]
         if review:
             typer.secho(
@@ -175,6 +204,16 @@ def run(
                 ),
                 fg=typer.colors.YELLOW,
             )
+    if attention_tiers:
+        typer.secho(
+            "  attention (real gap, no lever pulled): "
+            + ", ".join(
+                f"{n} {tier}"
+                for tier, n in sorted(attention_tiers.items(), key=lambda kv: RANK[kv[0]])
+            )
+            + " — see the Attention sheet/panel",
+            fg=typer.colors.YELLOW,
+        )
     typer.echo(f"  {xlsx_path}")
     typer.echo(f"  {html_path}")
 

@@ -9,13 +9,38 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from restock_advisor.models import Decision, ProductRow
-from restock_advisor.report.labels import chinese_action
+from restock_advisor.report.labels import blocked_reason_zh, chinese_action
+from restock_advisor.rules.priority import (
+    RANK,
+    RegionPriority,
+    attention_rows,
+    index_by_product_region,
+    priority_for_decision,
+)
 
 _HEADER_FILL = PatternFill("solid", fgColor="1F3864")
 _GROUP_FILL = PatternFill("solid", fgColor="2E5395")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
 _INT = "#,##0"
 _DEC = "0.0"
+
+#: Priority-tier cell fills — P0/P1 warm, PX distinct (a different kind of
+#: stuck, not "more urgent"), P2/blank left unstyled.
+_PRIORITY_FILL = {
+    "P0": PatternFill("solid", fgColor="FF6B6B"),
+    "P1": PatternFill("solid", fgColor="FFD966"),
+    "PX": PatternFill("solid", fgColor="7030A0"),
+}
+_PRIORITY_FONT = {"PX": Font(color="FFFFFF", bold=True)}
+
+
+def _style_priority_cell(cell) -> None:
+    fill = _PRIORITY_FILL.get(cell.value)
+    if fill:
+        cell.fill = fill
+    font = _PRIORITY_FONT.get(cell.value)
+    if font:
+        cell.font = font
 
 #: Per-warehouse metrics, as (column label, ProductRow.warehouses[...] attr).
 #: Lock metrics carry their pending-approval companion as a separate column —
@@ -78,10 +103,13 @@ def write_workbook(
     warehouses: Sequence[str],
     decisions: Sequence[Decision],
     manifest: dict,
+    priorities: Sequence[RegionPriority] = (),
 ) -> Path:
     workbook = Workbook()
+    index = index_by_product_region(priorities)
 
-    _write_actions(workbook.active, decisions, products)
+    _write_actions(workbook.active, decisions, products, index)
+    _write_attention(workbook.create_sheet("Attention"), priorities, products)
     _write_products(workbook.create_sheet("Top Sellers"), products, warehouses)
     _write_manifest(workbook.create_sheet("Run Info"), manifest)
 
@@ -90,7 +118,12 @@ def write_workbook(
     return path
 
 
-def _write_actions(sheet, decisions: Sequence[Decision], products: Sequence[ProductRow]) -> None:
+def _write_actions(
+    sheet,
+    decisions: Sequence[Decision],
+    products: Sequence[ProductRow],
+    priority_index: dict,
+) -> None:
     sheet.title = "Actions"
     descriptions = {p.product_id: p.name for p in products}
     case_packs = {p.product_id: p.case_pack for p in products}
@@ -104,6 +137,11 @@ def _write_actions(sheet, decisions: Sequence[Decision], products: Sequence[Prod
         # Chinese header to match its contents — the column exists for the
         # people who execute these in the ERP.
         ("操作类型", "_zh", None, 24),
+        # PX never reaches this sheet — a decision only exists when R1/R2
+        # found something viable to draw on, and PX by definition means they
+        # didn't (see rules/priority.py). So this column only ever reads
+        # P0/P1/P2; PX gaps live on the Attention sheet instead.
+        ("Priority", "_priority", None, 9),
         ("From WH", "from_warehouse", None, 13),
         ("To WH", "to_warehouse", None, 13),
         ("Order Qty", "quantity", _INT, 11),
@@ -131,8 +169,13 @@ def _write_actions(sheet, decisions: Sequence[Decision], products: Sequence[Prod
             value="No decision rules are configured yet — see the Top Sellers sheet.",
         ).font = Font(italic=True)
 
-    # Biggest gaps first — that's the order someone works the list in.
-    ordered = sorted(decisions, key=lambda d: -(d.quantity or 0))
+    # Most urgent first (P0, then P1, then P2), biggest gap first within a
+    # tier — that's the order someone works the list in.
+    ordered = sorted(
+        decisions,
+        key=lambda d: (RANK[priority_for_decision(d, priority_index)], -(d.quantity or 0)),
+    )
+    priority_col = next(i for i, c in enumerate(columns, start=1) if c[1] == "_priority")
     for row_index, decision in enumerate(ordered, start=2):
         for col_index, (_, attr, fmt, _) in enumerate(columns, start=1):
             if attr == "description":
@@ -141,6 +184,8 @@ def _write_actions(sheet, decisions: Sequence[Decision], products: Sequence[Prod
                 value = case_packs.get(decision.product_id)
             elif attr == "_zh":
                 value = chinese_action(decision)
+            elif attr == "_priority":
+                value = priority_for_decision(decision, priority_index)
             elif attr == "_review":
                 value = "yes" if decision.needs_review else ""
             elif attr.startswith("detail:"):
@@ -150,6 +195,7 @@ def _write_actions(sheet, decisions: Sequence[Decision], products: Sequence[Prod
             cell = sheet.cell(row=row_index, column=col_index, value=value)
             if fmt:
                 cell.number_format = fmt
+        _style_priority_cell(sheet.cell(row=row_index, column=priority_col))
 
     for index, (_, _, _, width) in enumerate(columns, start=1):
         sheet.column_dimensions[get_column_letter(index)].width = width
@@ -158,6 +204,94 @@ def _write_actions(sheet, decisions: Sequence[Decision], products: Sequence[Prod
         sheet.auto_filter.ref = (
             f"A1:{get_column_letter(len(columns))}{1 + len(ordered)}"
         )
+
+
+def _write_attention(
+    sheet, priorities: Sequence[RegionPriority], products: Sequence[ProductRow]
+) -> None:
+    """SKU x region gaps R1/R2 found real but couldn't turn into a decision.
+
+    These never reach the Actions sheet — a decision only exists when the
+    rule found something viable to draw on — so without this sheet a P0/PX
+    stockout with nothing to move would be invisible anywhere except the
+    Run Info counts. Priority here can be P0/P1/P2 *or* PX: a gap can be
+    blocked by R1/R2's own execution floor (some source, just not enough
+    cases to bother with today) without being PX (source structurally too
+    thin to matter) — the Reason column says which.
+    """
+    sheet.title = "Attention"
+    descriptions = {p.product_id: p.name for p in products}
+
+    columns: list[tuple[str, str, Optional[str], int]] = [
+        ("SKU", "sku", None, 18),
+        ("Description", "description", None, 44),
+        ("Region", "region", None, 8),
+        ("Type", "type", None, 10),
+        ("Priority", "priority", None, 9),
+        ("Gap (pcs)", "gap", _INT, 11),
+        ("Gap (cases)", "gap_cases", _INT, 12),
+        ("Cover Days", "cover_days", _DEC, 11),
+        ("Reason", "reason", None, 40),
+        ("Rule", "rule_id", None, 17),
+    ]
+    for index, (label, _, _, _) in enumerate(columns, start=1):
+        _style_header(sheet.cell(row=1, column=index, value=label))
+
+    rows = []
+    for rp in attention_rows(priorities):
+        description = descriptions.get(rp.product_id, "")
+        if rp.transfer_assessment is not None and not rp.transfer_assessment.viable:
+            rows.append(
+                {
+                    "sku": rp.sku,
+                    "description": description,
+                    "region": rp.region,
+                    "type": "Transfer",
+                    "priority": rp.transfer_priority,
+                    "gap": rp.transfer_assessment.shortfall,
+                    "gap_cases": rp.transfer_assessment.need_cases,
+                    "cover_days": rp.transfer_assessment.cover_days,
+                    "reason": blocked_reason_zh(rp.transfer_assessment.blocked_reason),
+                    "rule_id": "R1-retail-cover",
+                }
+            )
+        if rp.lock_assessment is not None and not rp.lock_assessment.viable:
+            rows.append(
+                {
+                    "sku": rp.sku,
+                    "description": description,
+                    "region": rp.region,
+                    "type": "Lock",
+                    "priority": rp.lock_priority,
+                    "gap": rp.lock_assessment.gap,
+                    "gap_cases": rp.lock_assessment.need_cases,
+                    "cover_days": rp.lock_assessment.cover_days,
+                    "reason": blocked_reason_zh(rp.lock_assessment.blocked_reason),
+                    "rule_id": "R2-lock-cover",
+                }
+            )
+
+    if not rows:
+        sheet.cell(
+            row=2,
+            column=1,
+            value="Nothing blocked — every real gap this run produced a decision.",
+        ).font = Font(italic=True)
+
+    ordered = sorted(rows, key=lambda r: (RANK[r["priority"]], -r["gap"]))
+    priority_col = next(i for i, c in enumerate(columns, start=1) if c[1] == "priority")
+    for row_index, row in enumerate(ordered, start=2):
+        for col_index, (_, attr, fmt, _) in enumerate(columns, start=1):
+            cell = sheet.cell(row=row_index, column=col_index, value=row.get(attr))
+            if fmt:
+                cell.number_format = fmt
+        _style_priority_cell(sheet.cell(row=row_index, column=priority_col))
+
+    for index, (_, _, _, width) in enumerate(columns, start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.freeze_panes = "C2"
+    if ordered:
+        sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{1 + len(ordered)}"
 
 
 def _write_products(
@@ -237,6 +371,7 @@ def build_manifest(
     source: str,
     decisions: int = 0,
     blocked: Optional[dict[str, int]] = None,
+    priority_counts: Optional[dict[str, int]] = None,
 ) -> dict:
     return {
         "Generated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -252,6 +387,14 @@ def build_manifest(
         **{
             f"Shortfalls skipped — {reason}": count
             for reason, count in sorted((blocked or {}).items())
+        },
+        # Urgency breakdown — "Actions" rows already have a lever pulled;
+        # "Attention" rows are the ones the Attention sheet lists because R1/R2
+        # found nothing viable to draw on. Caller supplies both (see cli.py),
+        # keyed the same way `decision_tier_counts`/`attention_tier_counts` do.
+        **{
+            f"Priority — {label}": count
+            for label, count in sorted((priority_counts or {}).items())
         },
         "Filter": filter_,
     }

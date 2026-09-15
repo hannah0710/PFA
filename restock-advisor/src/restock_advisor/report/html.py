@@ -8,6 +8,14 @@ from jinja2 import Environment
 from markupsafe import Markup
 
 from restock_advisor.models import Decision, ProductRow
+from restock_advisor.report.labels import blocked_reason_zh
+from restock_advisor.rules.priority import (
+    RANK,
+    RegionPriority,
+    attention_rows,
+    index_by_product_region,
+    priority_for_decision,
+)
 from restock_advisor.wash import thumbnail_url
 
 _TEMPLATE = """<!doctype html>
@@ -67,6 +75,12 @@ _TEMPLATE = """<!doctype html>
            font-size: 11px; font-weight: 600; white-space: nowrap;
            color: var(--warn); border: 1px solid var(--warn); }
   .up { color: var(--good); } .down { color: var(--bad); }
+  .tier { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 12px;
+          font-weight: 700; white-space: nowrap; }
+  .tier-P0 { background: var(--bad); color: #fff; }
+  .tier-P1 { background: var(--warn); color: #1a1a1a; }
+  .tier-P2 { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+  .tier-PX { background: #7c3aed; color: #fff; }
 </style>
 </head>
 <body>
@@ -81,6 +95,7 @@ _TEMPLATE = """<!doctype html>
     <div class="card"><div class="k">Cover under 14d</div><div class="v">{{ low_cover }}</div></div>
     <div class="card"><div class="k">Pending locks</div><div class="v">{{ pending_locks }}</div></div>
     <div class="card"><div class="k">Actions</div><div class="v">{{ decisions|length }}</div></div>
+    <div class="card"><div class="k">Attention</div><div class="v">{{ attention|length }}</div></div>
   </div>
 
   <div class="panel">
@@ -88,7 +103,7 @@ _TEMPLATE = """<!doctype html>
     {% if decisions %}
     <div class="scroll"><table>
       <thead><tr>
-        <th>SKU</th><th>Description</th><th>Action</th><th>From</th><th>To</th>
+        <th>SKU</th><th>Description</th><th>Action</th><th>Priority</th><th>From</th><th>To</th>
         <th class="num">Order Qty</th><th class="num">Cases</th><th>Against</th>
         <th class="num">Source</th><th class="num">Unfilled</th>
         <th class="num">Cover</th><th class="num">Required</th><th>Why</th>
@@ -99,6 +114,7 @@ _TEMPLATE = """<!doctype html>
           <td class="sku">{{ d.sku }}</td>
           <td><span class="desc">{{ d.description }}</span></td>
           <td>{{ d.action }}</td>
+          <td>{{ tier(d.priority) }}</td>
           <td>{{ d.from_warehouse or '' }}</td>
           <td>{{ d.to_warehouse or '' }}</td>
           <td class="num"><b>{{ fmt(d.quantity) }}</b></td>
@@ -116,6 +132,37 @@ _TEMPLATE = """<!doctype html>
     {% else %}
     <p class="empty">No decision rules are configured yet — the playbook hasn't been
     applied. The table below is the washed data those rules will read.</p>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <h2>Attention{% if attention %} — {{ attention|length }} gap{{ 's' if attention|length != 1 else '' }} with no executable action{% endif %}</h2>
+    {% if attention %}
+    <div class="scroll"><table>
+      <thead><tr>
+        <th>SKU</th><th>Description</th><th>Region</th><th>Type</th><th>Priority</th>
+        <th class="num">Gap (pcs)</th><th class="num">Gap (cases)</th>
+        <th class="num">Cover</th><th>Reason</th><th>Rule</th>
+      </tr></thead>
+      <tbody>
+      {% for a in attention %}
+        <tr>
+          <td class="sku">{{ a.sku }}</td>
+          <td><span class="desc">{{ a.description }}</span></td>
+          <td>{{ a.region }}</td>
+          <td>{{ a.type }}</td>
+          <td>{{ tier(a.priority) }}</td>
+          <td class="num">{{ fmt(a.gap) }}</td>
+          <td class="num">{{ fmt(a.gap_cases) }}</td>
+          <td class="num">{{ a.cover_days }}</td>
+          <td style="white-space:normal">{{ a.reason }}</td>
+          <td>{{ a.rule_id }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <p class="empty">Nothing blocked — every real gap this run produced a decision.</p>
     {% endif %}
   </div>
 
@@ -216,7 +263,7 @@ class _View:
 class _DecisionView:
     """Presentation wrapper for one decision row."""
 
-    def __init__(self, decision: Decision, descriptions: dict[str, str]):
+    def __init__(self, decision: Decision, descriptions: dict[str, str], priority: str = ""):
         self.sku = decision.sku
         self.action = decision.action
         self.reason = decision.reason
@@ -227,6 +274,9 @@ class _DecisionView:
         self.to_warehouse = decision.to_warehouse
         self.description = descriptions.get(decision.product_id, "")
         self.cases = "" if decision.quantity_cases is None else f"{decision.quantity_cases:,}"
+        # PX never reaches here — see rules/priority.py — so this is only ever
+        # P0/P1/P2/"" (unmapped region).
+        self.priority = priority
         # Rule-specific; a lock or transfer rule leaves these unset.
         cover = decision.details.get("cover_days")
         required = decision.details.get("required_days")
@@ -237,6 +287,61 @@ class _DecisionView:
         self.locked = "" if locked is None else f"{locked:,.0f}"
         # Only meaningful when locked stock capped the transfer below the gap.
         self.unfilled = f"{unfilled:,.0f}" if unfilled else ""
+
+
+class _AttentionView:
+    """One blocked side (transfer or lock) of a `RegionPriority` — the same
+    rows the xlsx Attention sheet lists, one per blocked side."""
+
+    def __init__(self, sku: str, description: str, region: str, kind: str, priority: str,
+                 gap: float, gap_cases: int, cover_days: float, reason: str, rule_id: str):
+        self.sku = sku
+        self.description = description
+        self.region = region
+        self.type = kind
+        self.priority = priority
+        self.gap = gap
+        self.gap_cases = gap_cases
+        self.cover_days = "" if cover_days is None else f"{cover_days:,.1f}"
+        self.reason = reason
+        self.rule_id = rule_id
+
+
+def _attention_views(
+    priorities: Sequence[RegionPriority], descriptions: dict[str, str]
+) -> list[_AttentionView]:
+    rows: list[_AttentionView] = []
+    for rp in attention_rows(priorities):
+        description = descriptions.get(rp.product_id, "")
+        if rp.transfer_assessment is not None and not rp.transfer_assessment.viable:
+            rows.append(
+                _AttentionView(
+                    rp.sku, description, rp.region, "Transfer", rp.transfer_priority,
+                    rp.transfer_assessment.shortfall, rp.transfer_assessment.need_cases,
+                    rp.transfer_assessment.cover_days,
+                    blocked_reason_zh(rp.transfer_assessment.blocked_reason),
+                    "R1-retail-cover",
+                )
+            )
+        if rp.lock_assessment is not None and not rp.lock_assessment.viable:
+            rows.append(
+                _AttentionView(
+                    rp.sku, description, rp.region, "Lock", rp.lock_priority,
+                    rp.lock_assessment.gap, rp.lock_assessment.need_cases,
+                    rp.lock_assessment.cover_days,
+                    blocked_reason_zh(rp.lock_assessment.blocked_reason),
+                    "R2-lock-cover",
+                )
+            )
+    # Most urgent first, biggest gap first within a tier — same order as Actions.
+    rows.sort(key=lambda a: (RANK[a.priority], -(a.gap or 0)))
+    return rows
+
+
+def _tier(priority: str) -> Markup:
+    if not priority:
+        return Markup("")
+    return Markup('<span class="tier tier-{0}">{0}</span>').format(priority)
 
 
 def _fmt(value: Optional[float]) -> str:
@@ -273,6 +378,7 @@ def write_html(
     source: str,
     total_available: int,
     active: int,
+    priorities: Sequence[RegionPriority] = (),
 ) -> Path:
     env = Environment(autoescape=True)
     env.filters["fmt"] = _fmt
@@ -282,17 +388,29 @@ def write_html(
     for decision in decisions:
         by_product.setdefault(decision.product_id, []).append(decision)
 
+    priority_index = index_by_product_region(priorities)
+    descriptions = {p.product_id: p.name for p in products}
+
     views = [_View(p, by_product.get(p.product_id, [])) for p in products]
-    # Biggest gaps first — the order someone works the list in.
+    # Most urgent first (P0, then P1, then P2), biggest gap first within a
+    # tier — the order someone works the list in, matching the xlsx.
     decision_views = [
-        _DecisionView(d, {p.product_id: p.name for p in products})
-        for d in sorted(decisions, key=lambda d: -(d.quantity or 0))
+        _DecisionView(d, descriptions, priority_for_decision(d, priority_index))
+        for d in sorted(
+            decisions,
+            key=lambda d: (
+                RANK[priority_for_decision(d, priority_index)],
+                -(d.quantity or 0),
+            ),
+        )
     ]
+    attention_views = _attention_views(priorities, descriptions)
     html = template.render(
         generated=datetime.now().strftime("%Y-%m-%d %H:%M"),
         source=source,
         products=views,
         decisions=decision_views,
+        attention=attention_views,
         action_products=len(by_product),
         active=active,
         total_available=total_available,
@@ -304,6 +422,7 @@ def write_html(
         ),
         fmt=_fmt,
         wh_cell=_wh_cell,
+        tier=_tier,
     )
 
     path.parent.mkdir(parents=True, exist_ok=True)
