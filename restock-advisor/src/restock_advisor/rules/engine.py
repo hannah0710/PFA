@@ -1,0 +1,50 @@
+"""Runs the registered playbook rules over a ranked product set.
+
+No rules are registered yet — the playbook that defines them hasn't been
+supplied. Until then `run()` returns nothing and the workbook's Actions sheet
+says so rather than looking like an all-clear.
+"""
+
+from typing import Iterable, Sequence
+
+from restock_advisor.models import Decision, ProductRow
+from restock_advisor.rules.base import Rule, RuleContext
+
+#: Populated as playbook rules are written. Order doesn't matter here; `run`
+#: sorts by priority.
+REGISTRY: list[Rule] = []
+
+
+def register(rule: Rule) -> Rule:
+    REGISTRY.append(rule)
+    return rule
+
+
+def build_context(products: Sequence[ProductRow], warehouses: Sequence[str]) -> RuleContext:
+    return RuleContext(
+        warehouses=list(warehouses),
+        products=list(products),
+        ranks={p.product_id: i for i, p in enumerate(products, start=1)},
+    )
+
+
+def run(
+    products: Sequence[ProductRow],
+    warehouses: Sequence[str],
+    rules: Iterable[Rule] | None = None,
+) -> list[Decision]:
+    """Apply every rule to every product, in priority order."""
+    active = sorted(
+        rules if rules is not None else REGISTRY, key=lambda r: r.priority
+    )
+    if not active:
+        return []
+
+    context = build_context(products, warehouses)
+    decisions: list[Decision] = []
+    for rule in active:
+        for product in products:
+            produced = rule.evaluate(product, context)
+            if produced:
+                decisions.extend(produced)
+    return decisions

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run the CLI without depending on the editable install.
+#
+# On this machine uv writes its editable-install .pth files with the macOS
+# UF_HIDDEN flag, and CPython's site module silently skips hidden .pth files —
+# so `import restock_advisor` fails even though `uv pip install -e .` reported
+# success, and `chflags nohidden` doesn't stick. PYTHONPATH is honoured either
+# way, so this wrapper is the reliable entry point.
+#
+# Usage: ./restock run --top 200
+set -e
+DIR=$(cd "$(dirname "$0")" && pwd)
+PYTHONPATH="$DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
+  exec "$DIR/.venv/bin/python" -m restock_advisor.cli "$@"
