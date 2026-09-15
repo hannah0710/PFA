@@ -29,14 +29,16 @@ ACTION = "LOCK_STOCK"
 #: "2 months" of supply.
 COVER_DAYS = 60
 
-#: Locks smaller than this aren't worth raising, as in rule 1.
-MIN_LOCK_CASES = 10
-
 POOL_ON_HAND = "on-hand"
 POOL_EXPECTED = "expected"
 
+#: Nothing at the source rounds up to even one whole case, so there is
+#: nothing to lock — whether that's because nothing is unlocked there at all,
+#: or what's unlocked is less than one case. There is no minimum-size floor
+#: below that any more (an earlier version dropped anything under 10 cases;
+#: see rules/retail_cover.py's module docstring for why it was removed —
+#: same reasoning applies here).
 BLOCKED_NOTHING_LOCKABLE = "nothing lockable"
-BLOCKED_BELOW_FLOOR = f"below the {MIN_LOCK_CASES}-case minimum"
 
 #: Shown on a row whose shipment has no usable delivery date, so a person checks
 #: the transport order before acting rather than trusting an assumed schedule.
@@ -135,7 +137,6 @@ class LockCoverRule:
         self,
         regions: Sequence[LockRegion] = DEFAULT_REGIONS,
         cover_days: int = COVER_DAYS,
-        min_cases: int = MIN_LOCK_CASES,
     ):
         total_share = sum(r.demand_share for r in regions)
         if regions and abs(total_share - 1.0) > 0.001:
@@ -145,7 +146,6 @@ class LockCoverRule:
             )
         self.regions = tuple(regions)
         self.cover_days = cover_days
-        self.min_cases = min_cases
 
     def evaluate(
         self, product: ProductRow, context: RuleContext
@@ -194,12 +194,8 @@ class LockCoverRule:
             ),
         )
 
-        if assessment.locking_cases < self.min_cases:
-            assessment.blocked_reason = (
-                BLOCKED_NOTHING_LOCKABLE
-                if assessment.locking_cases == 0
-                else BLOCKED_BELOW_FLOOR
-            )
+        if assessment.locking_cases == 0:
+            assessment.blocked_reason = BLOCKED_NOTHING_LOCKABLE
             return assessment
 
         locking = sum(a.quantity for a in assessment.allocations)

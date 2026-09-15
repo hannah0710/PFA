@@ -212,12 +212,13 @@ def _write_attention(
     """SKU x region gaps R1/R2 found real but couldn't turn into a decision.
 
     These never reach the Actions sheet — a decision only exists when the
-    rule found something viable to draw on — so without this sheet a P0/PX
-    stockout with nothing to move would be invisible anywhere except the
-    Run Info counts. Priority here can be P0/P1/P2 *or* PX: a gap can be
-    blocked by R1/R2's own execution floor (some source, just not enough
-    cases to bother with today) without being PX (source structurally too
-    thin to matter) — the Reason column says which.
+    rule found something that rounded up to at least one whole case — so
+    without this sheet a P0/PX stockout with nothing to move would be
+    invisible anywhere except the Run Info counts. Priority here can be
+    P0/P1/P2 *or* PX: a gap can be blocked (nothing there rounds up to a
+    case) without being PX (the raw source is thin but not quite under a
+    week's demand), or the reverse — the Reason column says why R1/R2
+    produced no decision.
     """
     sheet.title = "Attention"
     descriptions = {p.product_id: p.name for p in products}

@@ -18,13 +18,19 @@ still be within tolerance next time this runs. This module ranks them:
       ranks *below* P2 rather than above P0.
   ''  no gap, or no sales in the last 7 days to size one against
 
-PX is deliberately independent of `blocked_reason` (`R1`/`R2`'s own "not worth
-executing" floor — `MIN_TRANSFER_CASES`/`MIN_LOCK_CASES`, a *cost* judgment
-about whether a small movement is worth the labor). PX asks a different
-question: would fully draining the source even matter? A move can be under
-the case floor and still meaningfully close a small SKU's gap (small floor,
-small demand) — that's still P0/P1/P2. And a move can clear the floor and
-still be PX, if the case pack is just large relative to demand.
+PX is deliberately independent of `blocked_reason` (`R1`/`R2`'s own "there was
+nothing that rounded up to even one whole case" check — see those modules'
+`BLOCKED_NO_LOCK`/`BLOCKED_NOTHING_LOCKABLE`; there is no minimum-size floor
+above that any more — an earlier version dropped anything under 10 cases as
+"not worth the labor", removed because that's an operational call better made
+by whoever executes the movement than baked into the rule). PX asks a
+different question: would fully draining the source even matter? In practice
+`blocked_reason` and PX now coincide almost every time — if literally nothing
+rounds up to a case, the source is certainly short of a week's demand too —
+but they're still two different tests, and a region can be PX while its
+side of R1/R2 was perfectly viable (see `needs_attention` below): a viable
+1-case movement can still leave the *rest* of the source too thin to matter
+for next time.
 
 Region names ("NJ", "CA") match `LockRegion.name`; a retail-cover target's
 `warehouse` ("NJ(Heller)" / "CA") is mapped onto the same two names so a

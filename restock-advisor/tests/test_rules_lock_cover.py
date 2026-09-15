@@ -10,7 +10,6 @@ from restock_advisor.models import ProductRow, WarehouseStock
 from restock_advisor.rank import rank_by_sales
 from restock_advisor.rules.base import RuleContext
 from restock_advisor.rules.lock_cover import (
-    BLOCKED_BELOW_FLOOR,
     BLOCKED_NOTHING_LOCKABLE,
     COVERAGE_FIELDS,
     Arrival,
@@ -217,42 +216,53 @@ def test_dated_shipments_do_not_inherit_the_review_flag():
     assert not nj.needs_review
 
 
-# --- the 10-case floor -----------------------------------------------------
+# --- no minimum-size floor --------------------------------------------------
+#
+# An earlier version dropped a lock/transfer under 10 cases as "not worth the
+# labor" — removed (see rules/retail_cover.py's module docstring): any amount
+# that rounds up to at least one whole case is raised, down to a single case.
 
 
-def test_a_gap_below_ten_cases_is_dropped():
+def test_a_small_gap_still_produces_a_decision():
+    """9 cases still gets a decision — there is nothing below it to clear."""
     product = make_product(
         heller={"retail_saleable": 4000, "wholesale_saleable": 100_000},
         ca={"retail_saleable": 100_000},
     )
     assert LockCoverRule().assess(product, context())[0].need_cases == 9
-    assert evaluate(product) == []
+    nj = [d for d in evaluate(product) if d.to_warehouse == "NJ"][0]
+    assert nj.quantity_cases == 9
 
 
-def test_a_gap_of_exactly_ten_cases_is_kept():
+def test_a_single_case_gap_still_produces_a_decision():
     product = make_product(
-        heller={"retail_saleable": 3960, "wholesale_saleable": 100_000},
+        heller={"retail_saleable": 4176, "wholesale_saleable": 100_000},
         ca={"retail_saleable": 100_000},
     )
+    assert LockCoverRule().assess(product, context())[0].need_cases == 1
     nj = [d for d in evaluate(product) if d.to_warehouse == "NJ"][0]
-    assert nj.quantity_cases == 10
+    assert nj.quantity_cases == 1
 
 
-def test_the_floor_is_judged_on_the_whole_regional_need():
-    """6 cases at Heller plus 6 at Ethel clears the floor together."""
+def test_a_regional_need_can_split_across_warehouses_even_when_small():
+    """3 cases at Heller plus 3 at Ethel — each leg on its own would still be
+    kept, since there is no floor either leg needs to clear together."""
     product = make_product(
-        heller={"retail_saleable": 3912, "wholesale_saleable": 144},
-        ethel={"wholesale_saleable": 144},
+        heller={"retail_saleable": 4056, "wholesale_saleable": 72},
+        ethel={"wholesale_saleable": 72},
         ca={"retail_saleable": 100_000},
     )
     nj = [d for d in evaluate(product) if d.to_warehouse == "NJ"]
     assert [(d.from_warehouse, d.quantity_cases) for d in nj] == [
-        ("NJ(Heller)", 6),
-        ("NJ(Ethel)", 6),
+        ("NJ(Heller)", 3),
+        ("NJ(Ethel)", 3),
     ]
 
 
-def test_nothing_lockable_is_reported_apart_from_below_floor():
+def test_nothing_lockable_versus_something_lockable_but_sub_case():
+    """Zero unlocked stock is blocked; a little unlocked stock that still
+    rounds up to at least one case is not — there is nothing between those
+    two states any more."""
     nothing = make_product(heller={"retail_saleable": 1200}, ca={"retail_saleable": 100_000})
     assert LockCoverRule().assess(nothing, context())[0].blocked_reason == (
         BLOCKED_NOTHING_LOCKABLE
@@ -262,9 +272,9 @@ def test_nothing_lockable_is_reported_apart_from_below_floor():
         heller={"retail_saleable": 1200, "wholesale_saleable": 120},
         ca={"retail_saleable": 100_000},
     )
-    assert LockCoverRule().assess(small, context())[0].blocked_reason == (
-        BLOCKED_BELOW_FLOOR
-    )
+    small_assessment = LockCoverRule().assess(small, context())[0]
+    assert small_assessment.blocked_reason is None
+    assert small_assessment.viable
 
 
 # --- configuration and parsing ---------------------------------------------
@@ -348,4 +358,4 @@ def test_arrival_candidates_are_limited_to_products_that_need_lock(raw_rows):
 def test_blocked_summary_separates_the_reasons(raw_rows):
     products = rank_by_sales(wash_rows(raw_rows))
     summary = blocked_summary(products, warehouse_names(products))
-    assert set(summary) <= {BLOCKED_NOTHING_LOCKABLE, BLOCKED_BELOW_FLOOR}
+    assert set(summary) <= {BLOCKED_NOTHING_LOCKABLE}

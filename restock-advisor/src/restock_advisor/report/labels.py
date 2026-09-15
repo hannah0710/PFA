@@ -18,10 +18,8 @@ from restock_advisor.rules.lock_cover import (
     POOL_EXPECTED,
     POOL_ON_HAND,
 )
-from restock_advisor.rules.lock_cover import BLOCKED_BELOW_FLOOR as _LOCK_BELOW_FLOOR
 from restock_advisor.rules.retail_cover import ACTION as REPLENISH_RETAIL
 from restock_advisor.rules.retail_cover import BLOCKED_NO_LOCK
-from restock_advisor.rules.retail_cover import BLOCKED_BELOW_FLOOR as _RETAIL_BELOW_FLOOR
 
 SITE_ZH = {
     "CA": "洛杉矶",
@@ -38,16 +36,13 @@ POOL_ZH = {
 #: Moving stock that is already locked into the e-commerce pool.
 TRANSFER_ZH = "锁定库存转电商仓"
 
-#: Why R1/R2 found a real gap but produced no decision — same two English
-#: strings from each rule collapse to the same Chinese text; the Attention
-#: sheet shows this next to the gap so a reader knows whether to chase
-#: procurement (nothing there at all) or just note it (there's something, the
-#: move is just too small to bother with today).
+#: Why R1/R2 found a real gap but produced no decision — the Attention sheet
+#: shows this next to the gap so a reader knows to chase procurement (nothing
+#: there at all, or not even one whole case of it — there is no minimum-size
+#: floor below that any more, see rules/retail_cover.py's module docstring).
 BLOCKED_REASON_ZH = {
     BLOCKED_NO_LOCK: "批发仓没有已锁现货可调",
     BLOCKED_NOTHING_LOCKABLE: "批发仓没有可锁库存（现货+期货）",
-    _RETAIL_BELOW_FLOOR: "有货源，但可执行量低于最小操作量",
-    _LOCK_BELOW_FLOOR: "有货源，但可执行量低于最小操作量",
 }
 
 

@@ -1,10 +1,10 @@
 """Urgency tiers (PX/P0/P1/P2) layered on R1 (transfer) and R2 (lock).
 
 Synthetic cases use round numbers (case_pack=1 unless a test is specifically
-about the floor) so the day-count and PX-supply arithmetic can be checked by
-hand. `CA` is used for most single-warehouse cases; a couple of NJ cases check
-that the PX supply check sums Heller + Ethel, matching what R1 can actually
-draw on.
+about case-pack rounding) so the day-count and PX-supply arithmetic can be
+checked by hand. `CA` is used for most single-warehouse cases; a couple of NJ
+cases check that the PX supply check sums Heller + Ethel, matching what R1
+can actually draw on.
 """
 
 from restock_advisor.models import ProductRow, WarehouseStock
@@ -199,24 +199,27 @@ def test_lock_px_when_nothing_unlocked_is_left():
     assert not result.lock_assessment.viable  # nothing to lock at all
 
 
-# --- PX vs. R1/R2's own execution floor are independent questions -----------
+# --- PX vs. R1/R2's own "did anything round up to a case" check are
+# --- independent questions --------------------------------------------------
 
 
-def test_p0_can_still_be_blocked_by_the_case_floor():
+def test_p0_can_still_be_blocked_by_case_pack_rounding():
     """Plenty of source relative to weekly demand (not PX) and a critical
-    cover_days (P0) — but the case pack is big enough that closing the gap
-    takes fewer cases than R1's own MIN_TRANSFER_CASES floor. PX and
-    `needs_attention` are different questions: this is P0 *and* blocked."""
-    # daily demand 30; 7-day PX line is 210. Source 700 clears it easily.
+    cover_days (P0) — but the case pack is big enough that the source rounds
+    *down* to zero whole cases, so R1 has nothing it can actually move. PX
+    and `needs_attention` are different questions: this is P0 *and* blocked,
+    with no case-count floor involved — R1/R2 no longer have one."""
+    # daily demand 30; 7-day PX line is 210. Source 250 clears it (not PX),
+    # but at a 300-pack it rounds down to 0 cases — nothing to move.
     # required 300, available 60 -> cover_days 2.0 (P0 band).
     product = make_product(
         avg_daily=100.0,
-        case_pack=50.0,
-        ca={"retail_saleable": 60, "wholesale_locked_local": 700},
+        case_pack=300.0,
+        ca={"retail_saleable": 60, "wholesale_locked_local": 250},
     )
     result = ca_priority(product)
     assert result.transfer_priority == P0
-    assert not result.transfer_assessment.viable  # shortfall(240) / 50 = 5 cases < 10
+    assert not result.transfer_assessment.viable  # 250 // 300 = 0 whole cases
     assert result.needs_attention
 
 

@@ -158,8 +158,8 @@ for source in destination.sources:              # shortest move first
     if take > 0: allocate(source, take); remaining -= take
     if remaining == 0: break
 
-if total cases allocated < 10:  no action at all for this shortfall
-else:                           one action row per source used
+if total cases allocated == 0:  no action at all for this shortfall
+else:                            one action row per source used
 ```
 
 Points the rule is deliberate about:
@@ -175,16 +175,17 @@ Points the rule is deliberate about:
   don't count toward what a transfer may draw on.
 - **Rounding goes both ways.** The gap rounds *up* to a whole case; what a pool
   can supply rounds *down*, so every movement is whole cases and never exceeds
-  what's locked there.
-- **Moves under 10 cases are dropped** — they cost more to execute than they
-  return. The floor is judged on the *whole need*, not each movement: a 12-case
-  need split 6 from Heller and 6 from Ethel survives as two rows, while a 9-case
-  single movement doesn't. `MIN_TRANSFER_CASES` in `rules/retail_cover.py`.
-- **Shortfalls that can't be served are dropped** from the Actions sheet, which
-  carries only movements worth executing. The run reports how many were skipped
-  and why — `blocked_summary()` in `rules/retail_cover.py`, on the CLI summary
-  line and in the Run Info sheet. "Nothing locked" is a sourcing problem;
-  "below the 10-case minimum" is a deliberate skip, so they're counted apart.
+  what's locked there. There is no minimum-size floor below that — any amount
+  that rounds up to at least one whole case is raised, down to a single case.
+  (An earlier version dropped anything under 10 cases as "not worth the
+  labor" — `MIN_TRANSFER_CASES`. Removed: a small movement can still be a
+  meaningful dent in a small SKU's gap, and whether it's worth the labor is an
+  operational call better made by whoever executes it than baked into the
+  rule.)
+- **Shortfalls that round down to zero cases are dropped** from the Actions
+  sheet, which carries only movements that can actually be raised. The run
+  reports how many were skipped — `blocked_summary()` in
+  `rules/retail_cover.py`, on the CLI summary line and in the Run Info sheet.
   `RetailCoverRule.assess()` exposes the skipped ones for inspection.
 
 Because a need can split across two sources, `Decision.details` mixes scopes:
@@ -230,8 +231,9 @@ else:               lock on-hand
 ```
 
 The point is to leave saleable stock with the wholesale team whenever an incoming
-shipment can carry the lock instead. Same case rounding and same 10-case floor as
-R1, judged on the whole regional need.
+shipment can carry the lock instead. Same case rounding as R1, and same
+no-minimum-floor rule: any amount that rounds up to at least one whole case is
+raised.
 
 #### Where arrival dates come from
 
@@ -305,19 +307,25 @@ upstream (nothing was bought, or nothing was locked yet). That's why PX
 ranks *last*, not first: `P0 > P1 > P2 > PX`. It isn't "more urgent than
 P0", it's "this lever doesn't fix it, look elsewhere (procurement, buying)."
 
-**PX is independent of the 10-case floor.** R1/R2's own `blocked_reason` /
-`MIN_..._CASES` floor is a *cost* judgment — is this movement worth the
-labor, given how small it is. PX asks a different question — would fully
-draining the source even matter. A move can be under the case floor and
-still be P0/P1/P2 (small floor, small demand, a real dent); a move can
-clear the floor and still be PX, if the case pack is just large relative to
-demand. `RegionPriority.needs_attention` (the case-floor question) and
-`.transfer_priority`/`.lock_priority` (the PX question) are deliberately
-two different properties — an earlier draft used a flat "50 pieces" and
-then a flat "10 cases" as the PX line before landing on the relative,
+**PX is independent of `blocked_reason`.** R1/R2 no longer have a minimum-size
+floor (an earlier version dropped anything under 10 cases as "not worth the
+labor" — `MIN_TRANSFER_CASES`/`MIN_LOCK_CASES`, removed — see the R1/R2
+sections above), so `blocked_reason` now fires only when literally nothing
+rounds up to even one whole case (`BLOCKED_NO_LOCK`/`BLOCKED_NOTHING_LOCKABLE`).
+That's a different test from PX: PX asks whether fully draining the source
+would matter, using raw pieces against 7 days of demand; `blocked_reason`
+asks whether anything at the source rounds up to a whole case. In practice
+the two now coincide almost every time — if nothing rounds up to a case, the
+source is certainly short of a week's demand too — but a large case pack can
+still separate them: a source with plenty of pieces relative to demand (not
+PX) can round *down* to zero whole cases at a big enough pack, and still be
+blocked. `RegionPriority.needs_attention` (the blocked question) and
+`.transfer_priority`/`.lock_priority` (the PX question) are deliberately two
+different properties — an earlier draft used a flat "50 pieces" and then a
+flat "10 cases" as the PX line before landing on the relative,
 velocity-scaled version above (moving the line to "however many pieces 7
-days of sales is" rather than a number that means something different for
-a fast SKU than a slow one).
+days of sales is" rather than a number that means something different for a
+fast SKU than a slow one).
 
 **Where it surfaces:**
 
@@ -328,10 +336,10 @@ a fast SKU than a slow one).
 - **Attention sheet / HTML "Attention" panel** — the gaps that never reach
   Actions because nothing was viable: one row per blocked side (transfer,
   lock), with the gap size, `cover_days`, and the Chinese blocked-reason text
-  (`report/labels.py`). This can be P0/P1/P2 *or* PX — a gap blocked only by
-  the case floor (some source, just not enough to bother with today) still
-  shows its real day-count tier here; PX shows up when the source itself is
-  the problem.
+  (`report/labels.py`). This can be P0/P1/P2 *or* PX — a gap blocked because
+  nothing rounds up to a case can still show a real day-count tier here even
+  when it isn't PX (see above); PX shows up when the source itself is thin
+  relative to demand.
 - **Run Info sheet / console summary** — tier counts for both Actions and
   Attention (`Priority — Actions P0`, `Priority — Attention PX`, …), built by
   `decision_tier_counts()` / `attention_tier_counts()` so the summary number

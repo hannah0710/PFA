@@ -21,10 +21,12 @@ Details of the spec that are easy to get wrong, and are deliberate here:
 * **Locked means approved.** Pending-approval locks can't be moved yet, so they
   don't count toward what a transfer may draw on.
 * **Rounding goes both ways.** The gap rounds *up* to a whole case; what a pool
-  can supply rounds *down*, so every movement is whole cases.
-* **The 10-case floor is judged on the whole need**, not on each movement. A
-  12-case need split 6/6 across two pools survives; a 9-case single movement
-  doesn't.
+  can supply rounds *down*, so every movement is whole cases. There is no
+  minimum-size floor below that — any movement of at least one case is raised,
+  down to a single case (an earlier version dropped anything under 10 cases;
+  removed because a small case-count can still be a meaningful dent in a small
+  SKU's gap, and "worth the labor" is an operational call better made by the
+  person executing it than baked into the rule).
 
 `Decision.details` mixes two scopes: `shortfall`, `unfilled` and `need_cases`
 describe the *need* and therefore repeat across the rows of a split, while
@@ -41,11 +43,10 @@ from restock_advisor.rules.cases import round_down_to_cases, round_up_to_cases
 
 ACTION = "REPLENISH_RETAIL"
 
-#: Moves smaller than this cost more to execute than they return.
-MIN_TRANSFER_CASES = 10
-
+#: Nothing at the source rounds up to even one whole case, so there is
+#: nothing to move — whether that's because nothing is locked there at all,
+#: or what's locked is less than one case.
 BLOCKED_NO_LOCK = "nothing locked"
-BLOCKED_BELOW_FLOOR = f"below the {MIN_TRANSFER_CASES}-case minimum"
 
 
 @dataclass(frozen=True)
@@ -111,11 +112,7 @@ class RetailCoverRule:
     rule_id = "R1-retail-cover"
     priority = 10
 
-    def __init__(
-        self,
-        targets: Sequence[CoverTarget] = DEFAULT_TARGETS,
-        min_cases: int = MIN_TRANSFER_CASES,
-    ):
+    def __init__(self, targets: Sequence[CoverTarget] = DEFAULT_TARGETS):
         total_share = sum(t.demand_share for t in targets)
         if targets and abs(total_share - 1.0) > 0.001:
             # A mis-edited share would silently understate or overstate every
@@ -125,7 +122,6 @@ class RetailCoverRule:
                 f"{total_share:.3f} across {[t.warehouse for t in targets]}"
             )
         self.targets = tuple(targets)
-        self.min_cases = min_cases
 
     def evaluate(
         self, product: ProductRow, context: RuleContext
@@ -181,12 +177,8 @@ class RetailCoverRule:
             allocations=_allocate(product, target, need_cases),
         )
 
-        if assessment.moving_cases < self.min_cases:
-            assessment.blocked_reason = (
-                BLOCKED_NO_LOCK
-                if not _any_locked(product, target)
-                else BLOCKED_BELOW_FLOOR
-            )
+        if assessment.moving_cases == 0:
+            assessment.blocked_reason = BLOCKED_NO_LOCK
             return assessment
 
         moving = sum(a.quantity for a in assessment.allocations)
@@ -252,14 +244,6 @@ def _allocate(
     return allocations
 
 
-def _any_locked(product: ProductRow, target: CoverTarget) -> bool:
-    return any(
-        (product.warehouses[source].wholesale_locked_local > 0)
-        for source in target.supply_chain()
-        if source in product.warehouses
-    )
-
-
 def _reason(
     target: CoverTarget,
     product: ProductRow,
@@ -300,11 +284,11 @@ def blocked_summary(
     warehouses: Sequence[str],
     rule: Optional[RetailCoverRule] = None,
 ) -> dict[str, int]:
-    """How many shortfalls were skipped, by reason.
+    """How many shortfalls were skipped because nothing was locked to move.
 
-    The two reasons mean different things — "nothing locked" is a sourcing
-    problem someone may want to fix, "below the minimum" is a deliberate skip —
-    so a run reports them apart rather than as one count.
+    A real gap with an empty locked pool at every source in its supply chain —
+    a sourcing problem worth a look, not a deliberate skip (there is no
+    minimum-size floor to skip below any more; see the module docstring).
     """
     rule = rule or RetailCoverRule()
     context = RuleContext(warehouses=list(warehouses))
