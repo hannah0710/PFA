@@ -88,6 +88,10 @@ class CoverAssessment:
     warehouse: str
     shortfall: float
     need_cases: int
+    #: Retail cover at the *current* available stock, in days — set whether or
+    #: not the shortfall turned into an executable decision, so a caller that
+    #: only wants "how bad is this" doesn't have to re-derive it.
+    cover_days: float
     allocations: list[Allocation] = field(default_factory=list)
     decisions: list[Decision] = field(default_factory=list)
     blocked_reason: Optional[str] = None
@@ -167,11 +171,13 @@ class RetailCoverRule:
         if shortfall <= 0:
             return None
 
+        cover_days = available / daily_demand
         need_cases, _ = round_up_to_cases(shortfall, product.case_pack)
         assessment = CoverAssessment(
             warehouse=target.warehouse,
             shortfall=shortfall,
             need_cases=need_cases or 0,
+            cover_days=cover_days,
             allocations=_allocate(product, target, need_cases),
         )
 
@@ -183,7 +189,6 @@ class RetailCoverRule:
             )
             return assessment
 
-        cover_days = available / daily_demand
         moving = sum(a.quantity for a in assessment.allocations)
         unfilled = max(shortfall - moving, 0.0)
         shared = {
