@@ -9,6 +9,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from restock_advisor.models import Decision, ProductRow
+from restock_advisor.report.labels import chinese_action
 
 _HEADER_FILL = PatternFill("solid", fgColor="1F3864")
 _GROUP_FILL = PatternFill("solid", fgColor="2E5395")
@@ -100,16 +101,21 @@ def _write_actions(sheet, decisions: Sequence[Decision], products: Sequence[Prod
         ("SKU", "sku", None, 18),
         ("Description", "description", None, 44),
         ("Action", "action", None, 20),
+        # Chinese header to match its contents — the column exists for the
+        # people who execute these in the ERP.
+        ("操作类型", "_zh", None, 24),
         ("From WH", "from_warehouse", None, 13),
         ("To WH", "to_warehouse", None, 13),
         ("Order Qty", "quantity", _INT, 11),
         ("Cases", "quantity_cases", _INT, 8),
+        ("Lock Against", "source_pool", None, 13),
         ("Case Pack", "case_pack", _INT, 11),
         ("Shortfall", "detail:shortfall", _INT, 11),
-        ("Locked Avail", "detail:locked_available", _INT, 13),
+        ("Source Avail", "detail:source_available", _INT, 13),
         ("Unfilled", "detail:unfilled", _INT, 10),
         ("Cover Days", "detail:cover_days", _DEC, 11),
         ("Required Days", "detail:required_days", _DEC, 13),
+        ("Check", "_review", None, 8),
         ("Reason", "reason", None, 70),
         ("Rule", "rule_id", None, 17),
     ]
@@ -133,6 +139,10 @@ def _write_actions(sheet, decisions: Sequence[Decision], products: Sequence[Prod
                 value = descriptions.get(decision.product_id, "")
             elif attr == "case_pack":
                 value = case_packs.get(decision.product_id)
+            elif attr == "_zh":
+                value = chinese_action(decision)
+            elif attr == "_review":
+                value = "yes" if decision.needs_review else ""
             elif attr.startswith("detail:"):
                 value = decision.details.get(attr.split(":", 1)[1])
             else:

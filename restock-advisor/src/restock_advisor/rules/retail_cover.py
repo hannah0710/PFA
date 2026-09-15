@@ -28,16 +28,16 @@ Details of the spec that are easy to get wrong, and are deliberate here:
 
 `Decision.details` mixes two scopes: `shortfall`, `unfilled` and `need_cases`
 describe the *need* and therefore repeat across the rows of a split, while
-`locked_available` describes the row's own source. Summing `unfilled` down a
+`source_available` describes the row's own source. Summing `unfilled` down a
 column would double-count a split need.
 """
 
-import math
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
 from restock_advisor.models import Decision, ProductRow
 from restock_advisor.rules.base import RuleContext
+from restock_advisor.rules.cases import round_down_to_cases, round_up_to_cases
 
 ACTION = "REPLENISH_RETAIL"
 
@@ -167,7 +167,7 @@ class RetailCoverRule:
         if shortfall <= 0:
             return None
 
-        need_cases, _ = _round_up_to_cases(shortfall, product.case_pack)
+        need_cases, _ = round_up_to_cases(shortfall, product.case_pack)
         assessment = CoverAssessment(
             warehouse=target.warehouse,
             shortfall=shortfall,
@@ -210,7 +210,7 @@ class RetailCoverRule:
                     target, product, cover_days, daily_demand, shortfall,
                     allocation, unfilled,
                 ),
-                details={**shared, "locked_available": allocation.locked},
+                details={**shared, "source_available": allocation.locked},
             )
             for allocation in assessment.allocations
         ]
@@ -230,7 +230,7 @@ def _allocate(
         stock = product.warehouses.get(source)
         # Approved locks only — pending ones can't be moved yet.
         locked = stock.wholesale_locked_local if stock else 0.0
-        cases, _ = _round_down_to_cases(locked, product.case_pack)
+        cases, _ = round_down_to_cases(locked, product.case_pack)
         take = min(cases or 0, remaining)
         if take > 0:
             allocations.append(
@@ -288,22 +288,6 @@ def _available(product: ProductRow, warehouse: str) -> float:
         + stock.retail_wait_receive
         + stock.transfer_wait_receive
     )
-
-
-def _round_up_to_cases(quantity: float, case_pack: float) -> tuple[Optional[int], float]:
-    """The gap rounds up, so a transfer closes it rather than leaving a remainder."""
-    if not case_pack or case_pack <= 0:
-        return None, round(quantity, 2)
-    cases = math.ceil(quantity / case_pack)
-    return cases, float(cases * case_pack)
-
-
-def _round_down_to_cases(quantity: float, case_pack: float) -> tuple[Optional[int], float]:
-    """A pool rounds down, so a movement never exceeds it or breaks a case."""
-    if not case_pack or case_pack <= 0:
-        return None, round(quantity, 2)
-    cases = math.floor(quantity / case_pack)
-    return cases, float(cases * case_pack)
 
 
 def blocked_summary(

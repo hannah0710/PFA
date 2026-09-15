@@ -5,6 +5,7 @@ by the time `engine.run()` is called.
 """
 
 from restock_advisor.rules import engine
+from restock_advisor.rules.lock_cover import LockCoverRule, LockRegion
 from restock_advisor.rules.retail_cover import (
     ACTION as REPLENISH_RETAIL,
     CoverTarget,
@@ -12,5 +13,13 @@ from restock_advisor.rules.retail_cover import (
 )
 
 engine.register(RetailCoverRule())
+engine.register(LockCoverRule())
 
-__all__ = ["engine", "CoverTarget", "RetailCoverRule", "REPLENISH_RETAIL"]
+__all__ = [
+    "engine",
+    "CoverTarget",
+    "RetailCoverRule",
+    "LockCoverRule",
+    "LockRegion",
+    "REPLENISH_RETAIL",
+]

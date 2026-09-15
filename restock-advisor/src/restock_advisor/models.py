@@ -177,8 +177,15 @@ class Decision(BaseModel):
     quantity_cases: Optional[int] = None
     from_warehouse: Optional[str] = None
     to_warehouse: Optional[str] = None
+    #: Which pool the quantity comes from, when a rule draws on more than one
+    #: (e.g. stock on hand vs an incoming shipment).
+    source_pool: Optional[str] = None
     reason: str = ""
     rule_id: str = ""
+
+    #: True when the recommendation rests on something a person should check
+    #: before acting — `reason` says what.
+    needs_review: bool = False
 
     #: The numbers behind `reason`, in machine-readable form, so the report can
     #: put them in their own columns. Keys are rule-specific and optional —

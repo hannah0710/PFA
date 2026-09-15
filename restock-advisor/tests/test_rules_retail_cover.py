@@ -288,7 +288,7 @@ def test_order_quantity_respects_cases_and_locked_stock(raw_rows):
     for product in products:
         for decision in rule.evaluate(product, ctx) or []:
             assert decision.quantity % product.case_pack == 0
-            assert decision.quantity <= decision.details["locked_available"]
+            assert decision.quantity <= decision.details["source_available"]
             assert decision.details["cover_days"] < decision.details["required_days"]
 
 
@@ -308,7 +308,7 @@ def test_locked_stock_caps_the_transfer_and_rounds_down():
     heller = by_warehouse(evaluate(product))["NJ(Heller)"]
 
     assert heller.details["shortfall"] == 480
-    assert heller.details["locked_available"] == 300
+    assert heller.details["source_available"] == 300
     assert (heller.quantity_cases, heller.quantity) == (12, 288)
     assert heller.details["unfilled"] == 192
 
@@ -342,7 +342,7 @@ def test_locked_stock_is_read_from_the_shortfall_warehouse():
 
     decisions = by_warehouse(evaluate(product))
     assert "NJ(Heller)" not in decisions
-    assert decisions["CA"].details["locked_available"] == 10_000
+    assert decisions["CA"].details["source_available"] == 10_000
 
 
 def test_assess_reports_blocked_shortfalls_that_evaluate_drops():
@@ -404,7 +404,7 @@ def test_ethel_serves_heller_when_heller_has_nothing_locked():
     decisions = [d for d in evaluate(product) if d.to_warehouse == "NJ(Heller)"]
 
     assert sources(decisions) == [("NJ(Ethel)", 20)]
-    assert decisions[0].details["locked_available"] == 10_000
+    assert decisions[0].details["source_available"] == 10_000
 
 
 def test_a_need_splits_across_both_pools_shortest_move_first():

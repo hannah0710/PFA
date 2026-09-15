@@ -18,6 +18,11 @@ BIZ_HOST = "https://bizserv.pfa.com"
 PAGED_URL = f"{BIZ_HOST}/OnlineStatisticses/OnlineSalesRestockAnalysisPaged"
 MODEL_URL = f"{BIZ_HOST}/OnlineStatisticses/OnlineSalesRestockAnalysisManage"
 
+# Incoming-shipment detail behind the report's "Wholesale Expected Qty" cell.
+# It carries the delivery dates the restock report itself has no field for.
+ARRIVALS_MODEL_URL = f"{BIZ_HOST}/Orders/OnlineExpectedAvailableSubSelectView"
+ARRIVALS_PAGED_URL = f"{BIZ_HOST}/Orders/OnlineExpectedAvailableSubPaged"
+
 # identityUtils sends these on every request. `service` identifies the app,
 # `lang` the display language (the id is theirs, from langUtils.locals.en).
 SERVICE = "YWGFX"

@@ -189,12 +189,76 @@ Points the rule is deliberate about:
 
 Because a need can split across two sources, `Decision.details` mixes scopes:
 `shortfall`, `unfilled` and `need_cases` describe the need and repeat across a
-split's rows, while `locked_available` belongs to that row's own source. Summing
+split's rows, while `source_available` belongs to that row's own source. Summing
 the Unfilled column would double-count a split need.
 
 Targets live in `DEFAULT_TARGETS` in `rules/retail_cover.py`. Constructing the
 rule with shares that don't sum to 1.0 raises, rather than silently misstating
 every requirement.
+
+### R2 — e-commerce lock cover
+
+Rule 1 moves stock that is already locked. R2 asks the prior question: is enough
+locked at all? The target is a **2-month (60-day) supply**, against the same
+7-day sales average and the same NJ 70% / CA 30% demand split.
+
+```
+coverage = retail saleable + retail awaiting receipt + transfer awaiting receipt
+         + all six lock buckets (local / transfer / expected, each approved and pending)
+           ... summed across the region's warehouses
+
+required   = 60 × share × avg_daily_7d
+gap        = required − coverage
+cover_days = coverage / (share × avg_daily_7d)
+```
+
+| Region | Share | Warehouses (coverage pooled; locks placed in this order) |
+|---|---|---|
+| NJ | 70% | NJ(Heller), then NJ(Ethel) |
+| CA | 30% | CA |
+
+Coverage counts **pending locks**, where rule 1 refuses to move them — an
+unapproved lock can't be actioned, but the stock behind it is still spoken for.
+
+**Which pool the lock goes against** turns on one question: will what's already
+committed last until the expected stock lands?
+
+```
+qualifying = shipments at that warehouse arriving within cover_days
+if any qualifying:  lock expected first, then on-hand for the remainder
+else:               lock on-hand
+```
+
+The point is to leave saleable stock with the wholesale team whenever an incoming
+shipment can carry the lock instead. Same case rounding and same 10-case floor as
+R1, judged on the whole regional need.
+
+#### Where arrival dates come from
+
+The restock report has no delivery dates, so the rule reads the detail behind its
+"Wholesale Expected Qty" cell:
+
+1. `GET /Orders/OnlineExpectedAvailableSubSelectView` — supplies the base filter.
+2. `POST /Orders/OnlineExpectedAvailableSubPaged` — `pageInfo` + `filter`, the
+   filter merged with `{warehouseId, retailProductId, retailProductNumber}`.
+
+Two traps, both found against live data:
+
+- **`expectedDays` is transit duration, not time until arrival.** On `24002-A` it
+  departed 08-24 with `expectedDays` 53 and `deliveryDate` 10-16 — departure plus
+  53 days. The rule computes days from today to `deliveryDate` instead; an
+  overdue shipment reads as arriving now.
+- **`totalQty` is 0 on every row** despite the portal's own grid template using
+  it. The quantity is `quantityExpected`.
+
+Only the products short of cover at a warehouse holding expected stock are looked
+up — ~51 calls on a typical run, made on the same login as the main pull and saved
+to `raw/arrivals.json` so `--replay` reproduces the run exactly.
+
+A shipment with no usable delivery date is still recommended, but the row is
+marked in the **Check** column and the reason says `ETA unknown — verify the
+transport order`. Rare: on a recent pull, 0 of 91 shipments lacked a delivery
+date.
 
 ## Tests
 

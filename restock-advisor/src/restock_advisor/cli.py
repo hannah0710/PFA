@@ -16,6 +16,7 @@ from restock_advisor.rank import active_count, top_n
 from restock_advisor.report.html import write_html
 from restock_advisor.report.workbook import build_manifest, write_workbook
 from restock_advisor.rules import engine
+from restock_advisor.rules import lock_cover
 from restock_advisor.rules.retail_cover import blocked_summary
 from restock_advisor.wash import warehouse_names, wash_rows
 
@@ -76,8 +77,10 @@ def run(
 
     if replay:
         rows, total, filter_, source = _load_replay(replay)
+        raw_dir = replay if replay.is_dir() else replay.parent
+        raw_arrivals = _read_arrivals_file(raw_dir)
     else:
-        rows, total, filter_, source = _fetch(top, all_products, raw_dir)
+        rows, total, filter_, source, raw_arrivals = _gather(top, all_products, raw_dir)
 
     if not rows:
         _fail("No rows came back — nothing to report.")
@@ -85,11 +88,18 @@ def run(
     products = wash_rows(rows)
     ranked = top_n(products, top)
     warehouses = warehouse_names(products)
-    decisions = engine.run(ranked, warehouses)
+
+    arrivals = _parse_arrivals(raw_arrivals)
+    decisions = engine.run(ranked, warehouses, expected_arrivals=arrivals)
     # Shortfalls with nothing locked at that warehouse can't be transferred, so
     # they're left out of the output; the count keeps a short action list from
     # reading as "little to do".
-    blocked = blocked_summary(ranked, warehouses)
+    # Kept per rule: "nothing locked" means different things to a rule that
+    # moves locked stock and one that creates locks.
+    skipped = {
+        "replenish": blocked_summary(ranked, warehouses),
+        "lock": lock_cover.blocked_summary(ranked, warehouses, arrivals),
+    }
 
     manifest = build_manifest(
         products=ranked,
@@ -100,7 +110,11 @@ def run(
         filter_=json.dumps(filter_, sort_keys=True),
         source=source,
         decisions=len(decisions),
-        blocked=blocked,
+        blocked={
+            f"{rule}: {reason}": count
+            for rule, reasons in skipped.items()
+            for reason, count in sorted(reasons.items())
+        },
     )
 
     xlsx_path = write_workbook(
@@ -125,15 +139,26 @@ def run(
         )
     if decisions:
         flagged = len({d.product_id for d in decisions})
-        by_warehouse = Counter(d.to_warehouse for d in decisions)
-        breakdown = ", ".join(
-            f"{count} {warehouse}" for warehouse, count in by_warehouse.most_common()
-        )
         typer.secho(
-            f"  {len(decisions)} actions across {flagged} products ({breakdown})"
+            f"  {len(decisions)} actions across {flagged} products"
             f" · {sum(d.quantity or 0 for d in decisions):,.0f} pcs",
             fg=typer.colors.CYAN,
         )
+        for action, count in Counter(d.action for d in decisions).most_common():
+            rows_for = [d for d in decisions if d.action == action]
+            where = Counter(d.to_warehouse for d in rows_for).most_common()
+            typer.secho(
+                f"    {action}: {count} ("
+                + ", ".join(f"{n} {w}" for w, n in where)
+                + f") · {sum(d.quantity or 0 for d in rows_for):,.0f} pcs",
+                fg=typer.colors.CYAN,
+            )
+        review = [d for d in decisions if d.needs_review]
+        if review:
+            typer.secho(
+                f"    {len(review)} need a human check — see the Reason column",
+                fg=typer.colors.YELLOW,
+            )
     elif engine.REGISTRY:
         typer.secho("  No product tripped a rule.", fg=typer.colors.GREEN)
     else:
@@ -141,14 +166,15 @@ def run(
             "  No decision rules configured yet; Actions sheet is empty by design.",
             fg=typer.colors.YELLOW,
         )
-    if blocked:
-        typer.secho(
-            "  skipped: "
-            + " · ".join(
-                f"{count} {reason}" for reason, count in sorted(blocked.items())
-            ),
-            fg=typer.colors.YELLOW,
-        )
+    for rule, reasons in skipped.items():
+        if reasons:
+            typer.secho(
+                f"  skipped ({rule}): "
+                + ", ".join(
+                    f"{count} {reason}" for reason, count in sorted(reasons.items())
+                ),
+                fg=typer.colors.YELLOW,
+            )
     typer.echo(f"  {xlsx_path}")
     typer.echo(f"  {html_path}")
 
@@ -156,14 +182,20 @@ def run(
         webbrowser.open(html_path.as_uri())
 
 
-def _fetch(
+def _gather(
     top: int, all_products: bool, raw_dir: Path
-) -> tuple[list[dict], int, dict, str]:
+) -> tuple[list[dict], int, dict, str, dict]:
+    """Everything the run needs from the portal, on one login.
+
+    The arrival lookup depends on which products are short, so it has to happen
+    after the rows are washed — but inside the same session, or the user would
+    be asked to log in twice.
+    """
     token = _login()
+    raw_dir.mkdir(parents=True, exist_ok=True)
     try:
         with RestockClient(token) as client:
             filter_ = client.base_filter()
-            raw_dir.mkdir(parents=True, exist_ok=True)
             (raw_dir / "model.json").write_text(
                 json.dumps(client.fetch_model(), indent=2, ensure_ascii=False),
                 encoding="utf-8",
@@ -174,17 +206,76 @@ def _fetch(
                 total = len(rows)
             else:
                 rows, total = client.fetch_top(top, filter_=filter_)
+
+            # Saved before anything parses it: replayable offline, and an audit
+            # trail for a decision someone later disputes.
+            (raw_dir / "rows.json").write_text(
+                json.dumps(
+                    {"total": total, "filter": filter_, "rows": rows},
+                    indent=2,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            arrivals = _fetch_arrivals(client, rows, top, raw_dir)
     except PfaApiError as exc:
         _fail(_auth_message(exc))
         raise
 
-    # Saved before anything parses it: replayable offline, and an audit trail
-    # for a decision someone later disputes.
-    (raw_dir / "rows.json").write_text(
-        json.dumps({"total": total, "filter": filter_, "rows": rows}, indent=2, ensure_ascii=False),
-        encoding="utf-8",
+    return rows, total, filter_, "biz.pfa.com live pull", arrivals
+
+
+def _fetch_arrivals(
+    client: RestockClient, rows: list[dict], top: int, raw_dir: Path
+) -> dict:
+    """Delivery dates for the products that might lock expected stock.
+
+    Only products short of cover at a warehouse holding expected stock — tens of
+    calls, not hundreds. Saved beside the rows so `--replay` reproduces the same
+    decisions.
+    """
+    ranked = top_n(wash_rows(rows), top)
+    warehouses = warehouse_names(ranked)
+    candidates = lock_cover.arrival_lookup_candidates(ranked, warehouses)
+    if not candidates:
+        return {}
+
+    by_id = {p.product_id: p for p in ranked}
+    typer.echo(f"Fetching arrival dates for {len(candidates)} products…")
+    raw: dict[str, list[dict]] = {}
+    for product_id, warehouse in sorted(candidates):
+        product = by_id[product_id]
+        try:
+            raw[f"{product_id}|{warehouse}"] = client.fetch_expected_arrivals(
+                product_id, product.sku, product.warehouses[warehouse].warehouse_id
+            )
+        except PfaApiError as exc:
+            # One bad lookup shouldn't sink the run: without a date the rule
+            # falls back to locking stock on hand, and says so.
+            typer.secho(
+                f"  arrival lookup failed for {product.sku} at {warehouse} ({exc})",
+                fg=typer.colors.YELLOW,
+            )
+
+    (raw_dir / "arrivals.json").write_text(
+        json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    return rows, total, filter_, "biz.pfa.com live pull"
+    return raw
+
+
+def _read_arrivals_file(raw_dir: Path) -> dict:
+    path = raw_dir / "arrivals.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _parse_arrivals(raw: dict) -> dict:
+    return {
+        key: [lock_cover.parse_arrival(row) for row in rows]
+        for key, rows in raw.items()
+    }
 
 
 def _load_replay(replay: Path) -> tuple[list[dict], int, dict, str]:

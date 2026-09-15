@@ -13,6 +13,8 @@ from typing import Any, Optional
 import httpx
 
 from restock_advisor.config import (
+    ARRIVALS_MODEL_URL,
+    ARRIVALS_PAGED_URL,
     DEFAULT_PAGE_SIZE,
     IDENTITY_KEY,
     LANG_EN,
@@ -59,6 +61,7 @@ class RestockClient:
             },
         )
         self._model: Optional[dict] = None
+        self._arrivals_filter: Optional[dict] = None
 
     def __enter__(self) -> "RestockClient":
         return self
@@ -141,6 +144,34 @@ class RestockClient:
         """The n best sellers by last-7-day qty, ordered server-side."""
         rows, total = self.fetch_page(page=1, page_size=n, filter_=filter_)
         return rows[:n], total
+
+    def fetch_expected_arrivals(
+        self, product_id: str, product_number: str, warehouse_id: str
+    ) -> list[dict]:
+        """Incoming shipments for one product at one warehouse.
+
+        The restock report carries no delivery dates, so this detail view is the
+        only place an arrival schedule can be read. Its own model supplies the
+        base filter, which the page merges the product and warehouse into.
+        """
+        if self._arrivals_filter is None:
+            model = self._unwrap(self._client.get(ARRIVALS_MODEL_URL))
+            self._arrivals_filter = dict((model or {}).get("filter") or {})
+
+        filter_ = {
+            **self._arrivals_filter,
+            "warehouseId": warehouse_id,
+            "retailProductId": product_id,
+            "retailProductNumber": product_number,
+        }
+        body = {
+            "pageInfo": json.dumps(
+                {"page": 1, "pageSize": 100, "sort": "systemNumber", "order": "asc"}
+            ),
+            "filter": json.dumps(filter_),
+        }
+        payload = self._unwrap(self._client.post(ARRIVALS_PAGED_URL, data=body))
+        return payload.get("rows") or []
 
     def fetch_all(
         self, page_size: int = DEFAULT_PAGE_SIZE, filter_: Optional[dict] = None
