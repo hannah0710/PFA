@@ -58,8 +58,10 @@ def _login() -> str:
 
 @app.command()
 def run(
-    top: int = typer.Option(
-        config.DEFAULT_TOP_N, help="How many top sellers to report on."
+    top: Optional[int] = typer.Option(
+        None,
+        help="Limit the report to the top N sellers by last-7-day qty. "
+        "Omit to cover every matching product — the default.",
     ),
     out_dir: Optional[Path] = typer.Option(
         None, "--out-dir", help="Where to write the run folder (default: ./out)."
@@ -74,8 +76,10 @@ def run(
     all_products: bool = typer.Option(
         False,
         "--all",
-        help="Fetch every matching product, not just the top N (slower; the "
-        "report still covers the top N).",
+        help="Fetch every matching product even when --top caps the report "
+        "(gives an accurate total-available count without widening the "
+        "report). Has no effect without --top — without it, every run "
+        "already fetches everything.",
     ),
 ) -> None:
     """Log in, pull the report, wash it, and write the run folder."""
@@ -121,7 +125,7 @@ def run(
         warehouses=warehouses,
         total_available=total,
         active=active_count(ranked),
-        top_n=top,
+        top_n=top if top is not None else "all (no limit)",
         filter_=json.dumps(filter_, sort_keys=True),
         source=source,
         decisions=len(decisions),
@@ -150,7 +154,8 @@ def run(
     )
 
     active = active_count(ranked)
-    typer.echo(f"\n{len(ranked)} products · {active} sold in the last 7 days")
+    scope = f"top {top}" if top is not None else "every matching product"
+    typer.echo(f"\n{len(ranked)} products ({scope}) · {active} sold in the last 7 days")
     if active < len(ranked):
         typer.secho(
             f"  {len(ranked) - active} of them had no sales in the last 7 days — "
@@ -222,7 +227,7 @@ def run(
 
 
 def _gather(
-    top: int, all_products: bool, raw_dir: Path
+    top: Optional[int], all_products: bool, raw_dir: Path
 ) -> tuple[list[dict], int, dict, str, dict]:
     """Everything the run needs from the portal, on one login.
 
@@ -240,7 +245,10 @@ def _gather(
                 encoding="utf-8",
             )
 
-            if all_products:
+            # No --top means the report itself is uncapped, so there is no
+            # reason to fetch only a page of it — get everything, the same
+            # way --all does when --top is set.
+            if all_products or top is None:
                 rows = client.fetch_all(filter_=filter_)
                 total = len(rows)
             else:
@@ -266,7 +274,7 @@ def _gather(
 
 
 def _fetch_arrivals(
-    client: RestockClient, rows: list[dict], top: int, raw_dir: Path
+    client: RestockClient, rows: list[dict], top: Optional[int], raw_dir: Path
 ) -> dict:
     """Delivery dates for the products that might lock expected stock.
 

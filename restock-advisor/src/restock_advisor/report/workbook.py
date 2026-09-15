@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Union
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -367,7 +367,7 @@ def build_manifest(
     warehouses: Sequence[str],
     total_available: int,
     active: int,
-    top_n: int,
+    top_n: Union[int, str],
     filter_: dict,
     source: str,
     decisions: int = 0,

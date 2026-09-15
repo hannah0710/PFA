@@ -22,12 +22,22 @@ Then install the browser Playwright drives, if Chrome isn't already present:
 ## Use
 
 ```bash
-./restock run                 # log in, pull, wash, write the run folder
-./restock run --top 50        # a shorter list
-./restock run --all           # fetch every matching product, not just the top N
+./restock run                 # log in, pull, wash, write the run folder — every matching product
+./restock run --top 50        # cap the report to the top 50 sellers, for a shorter list
+./restock run --top 50 --all  # cap the report at 50, but still fetch everyone for an accurate total-available count
 ./restock run --replay out/2026-09-13/raw   # re-wash a saved pull, no login
 ./restock dump-schema         # one raw API row, for checking the field mapping
 ```
+
+`--top` is the only cap in the pipeline — omit it and the run covers the whole
+matching catalog, sorted best-seller-first (last-7-day qty). There used to be
+a silent 200-product default (`DEFAULT_TOP_N`); removed, because a plain
+`./restock run` reading as "everything" only some of the time was a trap —
+easy to run for months assuming full coverage while the catalog quietly grew
+past 200 and the tail dropped out of every sheet with no warning. `--top N`
+is still there for when a shorter list is genuinely what's wanted (a quick
+look, a faster run); `--all` only matters alongside `--top` now (see above) —
+without `--top`, every run already fetches everything it reports on.
 
 A Chrome window opens on the login page. Type your username, password, and
 verification code; the tool takes the session from there and closes the window.

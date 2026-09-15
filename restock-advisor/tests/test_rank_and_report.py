@@ -45,6 +45,12 @@ def test_top_n_never_exceeds_available(raw_rows):
     assert len(top_n(products, 500)) == len(products)
 
 
+def test_top_n_of_none_means_every_product(raw_rows):
+    """`--top` omitted (the CLI default) — no cap at all, not a silent 200."""
+    products = wash_rows(raw_rows)
+    assert top_n(products, None) == rank_by_sales(products)
+
+
 def test_registered_rules_run_from_the_registry(raw_rows):
     """Importing the rules package is what populates the registry, so a rule
     added there reaches `run()` without any CLI change."""

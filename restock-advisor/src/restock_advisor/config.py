@@ -34,6 +34,5 @@ IDENTITY_KEY = "ide"
 # Sort field for "top sellers" — last 7 days piece qty, server-sortable.
 SORT_FIELD = "quantitySalePast7"
 
-DEFAULT_TOP_N = 200
 DEFAULT_PAGE_SIZE = 500
 LOGIN_TIMEOUT_SECONDS = 300
