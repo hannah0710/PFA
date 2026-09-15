@@ -16,6 +16,10 @@ class RuleContext(BaseModel):
     products: list[ProductRow] = []
     #: Rank by last-7-day sales, 1-based, keyed by product_id.
     ranks: dict[str, int] = {}
+    #: Incoming shipments per `f"{product_id}|{warehouse}"`, when a run looked
+    #: them up. Absent keys mean "not fetched", which a rule must treat as
+    #: unknown rather than as "no shipments".
+    expected_arrivals: dict[str, list] = {}
 
 
 @runtime_checkable

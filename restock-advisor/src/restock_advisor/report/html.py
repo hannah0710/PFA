@@ -89,8 +89,8 @@ _TEMPLATE = """<!doctype html>
     <div class="scroll"><table>
       <thead><tr>
         <th>SKU</th><th>Description</th><th>Action</th><th>From</th><th>To</th>
-        <th class="num">Order Qty</th><th class="num">Cases</th>
-        <th class="num">Locked</th><th class="num">Unfilled</th>
+        <th class="num">Order Qty</th><th class="num">Cases</th><th>Against</th>
+        <th class="num">Source</th><th class="num">Unfilled</th>
         <th class="num">Cover</th><th class="num">Required</th><th>Why</th>
       </tr></thead>
       <tbody>
@@ -103,6 +103,7 @@ _TEMPLATE = """<!doctype html>
           <td>{{ d.to_warehouse or '' }}</td>
           <td class="num"><b>{{ fmt(d.quantity) }}</b></td>
           <td class="num">{{ d.cases }}</td>
+          <td>{{ d.source_pool }}{% if d.needs_review %} <span class="soldout">check</span>{% endif %}</td>
           <td class="num">{{ d.locked }}</td>
           <td class="num {% if d.unfilled %}low{% endif %}">{{ d.unfilled }}</td>
           <td class="num low">{{ d.cover }}</td>
@@ -221,13 +222,15 @@ class _DecisionView:
         self.reason = decision.reason
         self.quantity = decision.quantity
         self.from_warehouse = decision.from_warehouse
+        self.source_pool = decision.source_pool or ""
+        self.needs_review = decision.needs_review
         self.to_warehouse = decision.to_warehouse
         self.description = descriptions.get(decision.product_id, "")
         self.cases = "" if decision.quantity_cases is None else f"{decision.quantity_cases:,}"
         # Rule-specific; a lock or transfer rule leaves these unset.
         cover = decision.details.get("cover_days")
         required = decision.details.get("required_days")
-        locked = decision.details.get("locked_available")
+        locked = decision.details.get("source_available")
         unfilled = decision.details.get("unfilled") or 0
         self.cover = "" if cover is None else f"{cover:,.1f}"
         self.required = "" if required is None else f"{required:,.0f}"

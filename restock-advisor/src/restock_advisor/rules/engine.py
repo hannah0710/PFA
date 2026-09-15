@@ -20,11 +20,16 @@ def register(rule: Rule) -> Rule:
     return rule
 
 
-def build_context(products: Sequence[ProductRow], warehouses: Sequence[str]) -> RuleContext:
+def build_context(
+    products: Sequence[ProductRow],
+    warehouses: Sequence[str],
+    expected_arrivals: dict | None = None,
+) -> RuleContext:
     return RuleContext(
         warehouses=list(warehouses),
         products=list(products),
         ranks={p.product_id: i for i, p in enumerate(products, start=1)},
+        expected_arrivals=expected_arrivals or {},
     )
 
 
@@ -32,6 +37,7 @@ def run(
     products: Sequence[ProductRow],
     warehouses: Sequence[str],
     rules: Iterable[Rule] | None = None,
+    expected_arrivals: dict | None = None,
 ) -> list[Decision]:
     """Apply every rule to every product, in priority order."""
     active = sorted(
@@ -40,7 +46,7 @@ def run(
     if not active:
         return []
 
-    context = build_context(products, warehouses)
+    context = build_context(products, warehouses, expected_arrivals)
     decisions: list[Decision] = []
     for rule in active:
         for product in products:
