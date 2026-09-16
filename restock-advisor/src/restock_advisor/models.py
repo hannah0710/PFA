@@ -183,6 +183,13 @@ class Decision(BaseModel):
     reason: str = ""
     rule_id: str = ""
 
+    #: 1-based rank of this product by last-7-day sales among the products
+    #: this run covered (best seller = 1). Set by `rules.engine.run` from the
+    #: same ranking `top_n`/`rank_by_sales` produced — a rule never computes
+    #: this itself. None only when a decision came from somewhere that skipped
+    #: the engine (e.g. a test building a `Decision` directly).
+    sales_rank: Optional[int] = None
+
     #: True when the recommendation rests on something a person should check
     #: before acting — `reason` says what.
     needs_review: bool = False

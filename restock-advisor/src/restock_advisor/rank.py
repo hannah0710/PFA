@@ -1,6 +1,6 @@
 """Ranking by sales velocity."""
 
-from typing import Iterable
+from typing import Iterable, Optional
 
 from restock_advisor.models import ProductRow
 
@@ -18,7 +18,8 @@ def rank_by_sales(products: Iterable[ProductRow]) -> list[ProductRow]:
     )
 
 
-def top_n(products: Iterable[ProductRow], n: int) -> list[ProductRow]:
+def top_n(products: Iterable[ProductRow], n: Optional[int]) -> list[ProductRow]:
+    """The best `n` sellers, or every product when `n` is `None`."""
     return rank_by_sales(products)[:n]
 
 

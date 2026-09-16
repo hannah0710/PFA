@@ -52,5 +52,10 @@ def run(
         for product in products:
             produced = rule.evaluate(product, context)
             if produced:
+                for decision in produced:
+                    # A rule builds a Decision from what it evaluated, not from
+                    # `context` — stamping the rank here (rather than asking
+                    # every rule to do it) keeps that out of playbook logic.
+                    decision.sales_rank = context.ranks.get(product.product_id)
                 decisions.extend(produced)
     return decisions

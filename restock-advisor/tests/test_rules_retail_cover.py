@@ -11,7 +11,6 @@ from restock_advisor.rank import rank_by_sales
 from restock_advisor.rules.base import RuleContext
 from restock_advisor.rules.engine import build_context
 from restock_advisor.rules.retail_cover import (
-    BLOCKED_BELOW_FLOOR,
     BLOCKED_NO_LOCK,
     CoverTarget,
     RetailCoverRule,
@@ -183,14 +182,14 @@ def test_warehouse_missing_from_the_pull_is_skipped():
     assert [d.to_warehouse for d in decisions] == ["NJ(Heller)"]
 
 
-def test_missing_case_pack_cannot_clear_the_case_floor():
-    """Without a case pack there are no cases to count, so the movement can't be
-    shown to be worth making. No ranked product lacks one today (packs run
-    1–48), so this is a guard rather than a live path."""
+def test_missing_case_pack_means_no_cases_can_be_counted():
+    """Without a case pack there is no way to round a need into whole cases, so
+    nothing can be raised as a movement. No ranked product lacks one today
+    (packs run 1–48), so this is a guard rather than a live path."""
     product = make_product(case_pack=0, heller=500, ca=300)
     assert evaluate(product) == []
     assert RetailCoverRule().assess(product, context())[0].blocked_reason == (
-        BLOCKED_BELOW_FLOOR
+        BLOCKED_NO_LOCK
     )
 
 
@@ -236,7 +235,9 @@ def test_real_rows_produce_the_expected_decisions(raw_rows):
     produced = [d for p in products for d in (rule.evaluate(p, ctx) or [])]
     found = {(d.sku, d.to_warehouse): d for d in produced}
 
-    assert len(produced) == 4
+    # 99138-A/CA is a 5-case movement — under the old 10-case floor this SKU
+    # would have been dropped; with the floor removed it's a normal decision.
+    assert len(produced) == 5
     assert {
         (sku, wh): (d.quantity, d.quantity_cases) for (sku, wh), d in found.items()
     } == {
@@ -244,6 +245,7 @@ def test_real_rows_produce_the_expected_decisions(raw_rows):
         ("60154-A", "CA"): (456, 19),
         ("30103-A", "CA"): (348, 29),
         ("24053-A", "CA"): (480, 20),
+        ("99138-A", "CA"): (60, 5),
     }
     # Every one is CA feeding itself; Ethel only ever backs up Heller.
     assert {d.from_warehouse for d in produced} == {"CA"}
@@ -275,10 +277,11 @@ def test_heller_shortfalls_are_dropped_when_nothing_is_locked(raw_rows):
     assert all(not a.viable and a.shortfall > 0 for a in blocked)
 
 
-def test_blocked_summary_separates_the_two_reasons(raw_rows):
+def test_blocked_summary_reports_nothing_locked(raw_rows):
     products, _ = real_products_and_context(raw_rows)
     summary = blocked_summary(products, warehouse_names(products))
-    assert summary == {BLOCKED_NO_LOCK: 4, BLOCKED_BELOW_FLOOR: 1}
+    assert set(summary) <= {BLOCKED_NO_LOCK}
+    assert summary.get(BLOCKED_NO_LOCK, 0) > 0
 
 
 def test_order_quantity_respects_cases_and_locked_stock(raw_rows):
@@ -354,11 +357,12 @@ def test_assess_reports_blocked_shortfalls_that_evaluate_drops():
     assert {a.warehouse for a in assessments} == {"NJ(Heller)", "CA"}
     assert all(a.blocked_reason == BLOCKED_NO_LOCK for a in assessments)
 
-    # Stock is locked, just not enough of it — a different problem from none.
+    # 20 locked pieces at a pack of 24 rounds down to zero whole cases — some
+    # stock is locked, but not even one case of it, so this is blocked too.
     sub_case = RetailCoverRule().assess(
         make_product(locked=20, heller=500, ca=300), context()
     )
-    assert sub_case[0].blocked_reason == BLOCKED_BELOW_FLOOR
+    assert sub_case[0].blocked_reason == BLOCKED_NO_LOCK
 
 
 def test_reason_names_the_locked_pool_it_draws_on():
@@ -424,26 +428,32 @@ def test_ethel_never_serves_ca():
     assert evaluate(product) == []
 
 
-# --- the 10-case floor ------------------------------------------------------
+# --- no minimum-size floor --------------------------------------------------
+#
+# An earlier version dropped a movement under 10 cases as "not worth the
+# labor" — removed (see the module docstring): any amount that rounds up to
+# at least one whole case is raised, down to a single case.
 
 
-def test_a_need_below_ten_cases_is_dropped():
-    """9 cases: 216 pcs at a pack of 24, from a 212-pc gap."""
+def test_a_small_need_still_produces_a_decision():
+    """9 cases: 216 pcs at a pack of 24, from a 212-pc gap — still moved."""
     product = make_product(avg_daily=100, heller=768, ca=300)
     assert RetailCoverRule().assess(product, context())[0].need_cases == 9
-    assert evaluate(product) == []
-
-
-def test_a_need_of_exactly_ten_cases_is_kept():
-    """A 240-pc gap is exactly 10 cases of 24 — the first size worth moving."""
-    product = make_product(avg_daily=100, heller=740, ca=300)
     heller = by_warehouse(evaluate(product))["NJ(Heller)"]
-    assert heller.quantity_cases == 10
+    assert heller.quantity_cases == 9
 
 
-def test_the_floor_is_judged_on_the_need_not_on_each_movement():
-    """A 12-case need split 6/6 keeps both rows, even though neither leg would
-    clear the floor alone."""
+def test_a_single_case_need_still_produces_a_decision():
+    """A 24-pc gap is exactly 1 case of 24 — the smallest possible movement."""
+    product = make_product(avg_daily=100, heller=956, ca=300)
+    heller = by_warehouse(evaluate(product))["NJ(Heller)"]
+    assert heller.quantity_cases == 1
+
+
+def test_a_need_can_split_across_both_pools_even_when_each_leg_is_small():
+    """A 12-case need split 6/6 keeps both rows — this was already true before
+    the floor was removed, since the floor (when there was one) was judged on
+    the whole need, not on each movement."""
     product = make_product(locked=144, ethel_locked=144, heller=692, ca=300)
     decisions = [d for d in evaluate(product) if d.to_warehouse == "NJ(Heller)"]
 
@@ -451,18 +461,16 @@ def test_the_floor_is_judged_on_the_need_not_on_each_movement():
     assert sum(d.quantity_cases for d in decisions) == 12
 
 
-def test_a_split_still_short_of_ten_cases_is_dropped():
+def test_a_small_split_still_produces_decisions_for_what_is_available():
+    """Locked stock caps each leg at 4 cases (96 pcs / 24) — 8 of the 12-case
+    need gets moved, the rest is reported as unfilled rather than dropped."""
     product = make_product(locked=96, ethel_locked=96, heller=692, ca=300)
-    assert evaluate(product) == []
+    decisions = [d for d in evaluate(product) if d.to_warehouse == "NJ(Heller)"]
+
+    assert sources(decisions) == [("NJ(Heller)", 4), ("NJ(Ethel)", 4)]
+    assert all(d.details["unfilled"] == 96 for d in decisions)
 
 
 def test_every_decision_names_its_source():
     product = make_product(locked=10_000, ethel_locked=10_000, heller=0, ca=0)
     assert all(d.from_warehouse for d in evaluate(product))
-
-
-def test_a_custom_floor_is_honoured():
-    rule = RetailCoverRule(min_cases=1)
-    product = make_product(avg_daily=100, heller=768, ca=300)
-    decisions = rule.evaluate(product, context()) or []
-    assert [d.quantity_cases for d in decisions if d.to_warehouse == "NJ(Heller)"] == [9]

@@ -22,12 +22,22 @@ Then install the browser Playwright drives, if Chrome isn't already present:
 ## Use
 
 ```bash
-./restock run                 # log in, pull, wash, write the run folder
-./restock run --top 50        # a shorter list
-./restock run --all           # fetch every matching product, not just the top N
+./restock run                 # log in, pull, wash, write the run folder — every matching product
+./restock run --top 50        # cap the report to the top 50 sellers, for a shorter list
+./restock run --top 50 --all  # cap the report at 50, but still fetch everyone for an accurate total-available count
 ./restock run --replay out/2026-09-13/raw   # re-wash a saved pull, no login
 ./restock dump-schema         # one raw API row, for checking the field mapping
 ```
+
+`--top` is the only cap in the pipeline — omit it and the run covers the whole
+matching catalog, sorted best-seller-first (last-7-day qty). There used to be
+a silent 200-product default (`DEFAULT_TOP_N`); removed, because a plain
+`./restock run` reading as "everything" only some of the time was a trap —
+easy to run for months assuming full coverage while the catalog quietly grew
+past 200 and the tail dropped out of every sheet with no warning. `--top N`
+is still there for when a shorter list is genuinely what's wanted (a quick
+look, a faster run); `--all` only matters alongside `--top` now (see above) —
+without `--top`, every run already fetches everything it reports on.
 
 A Chrome window opens on the login page. Type your username, password, and
 verification code; the tool takes the session from there and closes the window.
@@ -158,8 +168,8 @@ for source in destination.sources:              # shortest move first
     if take > 0: allocate(source, take); remaining -= take
     if remaining == 0: break
 
-if total cases allocated < 10:  no action at all for this shortfall
-else:                           one action row per source used
+if total cases allocated == 0:  no action at all for this shortfall
+else:                            one action row per source used
 ```
 
 Points the rule is deliberate about:
@@ -175,16 +185,17 @@ Points the rule is deliberate about:
   don't count toward what a transfer may draw on.
 - **Rounding goes both ways.** The gap rounds *up* to a whole case; what a pool
   can supply rounds *down*, so every movement is whole cases and never exceeds
-  what's locked there.
-- **Moves under 10 cases are dropped** — they cost more to execute than they
-  return. The floor is judged on the *whole need*, not each movement: a 12-case
-  need split 6 from Heller and 6 from Ethel survives as two rows, while a 9-case
-  single movement doesn't. `MIN_TRANSFER_CASES` in `rules/retail_cover.py`.
-- **Shortfalls that can't be served are dropped** from the Actions sheet, which
-  carries only movements worth executing. The run reports how many were skipped
-  and why — `blocked_summary()` in `rules/retail_cover.py`, on the CLI summary
-  line and in the Run Info sheet. "Nothing locked" is a sourcing problem;
-  "below the 10-case minimum" is a deliberate skip, so they're counted apart.
+  what's locked there. There is no minimum-size floor below that — any amount
+  that rounds up to at least one whole case is raised, down to a single case.
+  (An earlier version dropped anything under 10 cases as "not worth the
+  labor" — `MIN_TRANSFER_CASES`. Removed: a small movement can still be a
+  meaningful dent in a small SKU's gap, and whether it's worth the labor is an
+  operational call better made by whoever executes it than baked into the
+  rule.)
+- **Shortfalls that round down to zero cases are dropped** from the Actions
+  sheet, which carries only movements that can actually be raised. The run
+  reports how many were skipped — `blocked_summary()` in
+  `rules/retail_cover.py`, on the CLI summary line and in the Run Info sheet.
   `RetailCoverRule.assess()` exposes the skipped ones for inspection.
 
 Because a need can split across two sources, `Decision.details` mixes scopes:
@@ -230,8 +241,9 @@ else:               lock on-hand
 ```
 
 The point is to leave saleable stock with the wholesale team whenever an incoming
-shipment can carry the lock instead. Same case rounding and same 10-case floor as
-R1, judged on the whole regional need.
+shipment can carry the lock instead. Same case rounding as R1, and same
+no-minimum-floor rule: any amount that rounds up to at least one whole case is
+raised.
 
 #### Where arrival dates come from
 
@@ -305,37 +317,90 @@ upstream (nothing was bought, or nothing was locked yet). That's why PX
 ranks *last*, not first: `P0 > P1 > P2 > PX`. It isn't "more urgent than
 P0", it's "this lever doesn't fix it, look elsewhere (procurement, buying)."
 
-**PX is independent of the 10-case floor.** R1/R2's own `blocked_reason` /
-`MIN_..._CASES` floor is a *cost* judgment — is this movement worth the
-labor, given how small it is. PX asks a different question — would fully
-draining the source even matter. A move can be under the case floor and
-still be P0/P1/P2 (small floor, small demand, a real dent); a move can
-clear the floor and still be PX, if the case pack is just large relative to
-demand. `RegionPriority.needs_attention` (the case-floor question) and
-`.transfer_priority`/`.lock_priority` (the PX question) are deliberately
-two different properties — an earlier draft used a flat "50 pieces" and
-then a flat "10 cases" as the PX line before landing on the relative,
+**PX is independent of `blocked_reason`.** R1/R2 no longer have a minimum-size
+floor (an earlier version dropped anything under 10 cases as "not worth the
+labor" — `MIN_TRANSFER_CASES`/`MIN_LOCK_CASES`, removed — see the R1/R2
+sections above), so `blocked_reason` now fires only when literally nothing
+rounds up to even one whole case (`BLOCKED_NO_LOCK`/`BLOCKED_NOTHING_LOCKABLE`).
+That's a different test from PX: PX asks whether fully draining the source
+would matter, using raw pieces against 7 days of demand; `blocked_reason`
+asks whether anything at the source rounds up to a whole case. In practice
+the two now coincide almost every time — if nothing rounds up to a case, the
+source is certainly short of a week's demand too — but a large case pack can
+still separate them: a source with plenty of pieces relative to demand (not
+PX) can round *down* to zero whole cases at a big enough pack, and still be
+blocked. `RegionPriority.needs_attention` (the blocked question) and
+`.transfer_priority`/`.lock_priority` (the PX question) are deliberately two
+different properties — an earlier draft used a flat "50 pieces" and then a
+flat "10 cases" as the PX line before landing on the relative,
 velocity-scaled version above (moving the line to "however many pieces 7
-days of sales is" rather than a number that means something different for
-a fast SKU than a slow one).
+days of sales is" rather than a number that means something different for a
+fast SKU than a slow one).
 
 **Where it surfaces:**
 
 - **Actions sheet / HTML "Recommended actions"** — a `Priority` column, one
-  tier per decision row. Always P0/P1/P2 in practice: a decision only exists
-  when R1/R2 found something viable to draw on, and PX by definition means
-  they didn't. Sorted most-urgent-first.
-- **Attention sheet / HTML "Attention" panel** — the gaps that never reach
-  Actions because nothing was viable: one row per blocked side (transfer,
-  lock), with the gap size, `cover_days`, and the Chinese blocked-reason text
-  (`report/labels.py`). This can be P0/P1/P2 *or* PX — a gap blocked only by
-  the case floor (some source, just not enough to bother with today) still
-  shows its real day-count tier here; PX shows up when the source itself is
-  the problem.
+  tier per decision row. Always P0/P1/P2: a decision only exists when R1/R2
+  found something viable to draw on, and `cli.py` holds PX ones out even when
+  they are viable (see below) — so this column never reads PX in the real
+  report. Sorted most-urgent-first.
+- **Attention sheet / HTML "Attention" panel** — gaps Actions can't show
+  cleanly, one row per flagged side (transfer, lock), for either of two
+  reasons the Reason column names: *blocked* (nothing viable — the Chinese
+  blocked-reason text from `report/labels.py`), or *viable but PX* (a real
+  decision existed — the Reason column says how many cases — but the
+  region's raw source is too thin to matter even fully drained; see below).
+  This can be P0/P1/P2 *or* PX independently of which of the two applies — a
+  gap blocked because nothing rounds up to a case can still show a real
+  day-count tier here even when it isn't PX.
 - **Run Info sheet / console summary** — tier counts for both Actions and
   Attention (`Priority — Actions P0`, `Priority — Attention PX`, …), built by
   `decision_tier_counts()` / `attention_tier_counts()` so the summary number
-  and the sheet it summarizes can't drift apart.
+  and the sheet it summarizes can't drift apart. The console also prints a
+  one-line count of how many decisions got redirected for being PX (`N
+  action(s) drew on at least 1 case but the source is PX-thin … moved to
+  Attention instead of Actions`) when any did.
+
+**PX decisions are redirected to Attention, not just flagged.** A decision
+can be real (something rounded up to at least a case) and still be PX — the
+region's *raw* source is too thin to matter even fully drained (see
+`_classify_transfer`/`_classify_lock`). Raising that as an Actions row reads
+as "go do this and the problem's solved", which isn't true — the actual
+problem is upstream (nothing was bought or locked in time). So `cli.py`
+computes `priority_for_decision()` for every decision `engine.run()`
+produces and holds the PX ones out of what goes to `decisions.xlsx` /
+`report.html`; `RegionPriority.needs_attention` (and the new
+`transfer_needs_attention` / `lock_needs_attention`) is what makes the
+matching row land on Attention instead, with a reason that names the case
+count that was actually moved/locked (`labels.px_reason_zh`) so the reader
+can see it wasn't nothing, just not enough. This filtering lives in `cli.py`,
+not in `write_workbook`/`write_html` themselves — a caller that passes
+`engine.run()`'s raw output straight to either of those (a few tests do, on
+purpose, to exercise the unfiltered rendering path) will still see PX rows
+in Actions.
+
+**HTML "Recommended actions" defaults to P0/P1.** With a couple hundred
+decisions a day, most of them P2, the ones someone should act on today get
+buried. The panel opens showing only P0/P1 rows, with a "Show all (N)" button
+that reveals the rest (P2, plus PX in the rare case a caller skipped the
+`cli.py` filtering above) in place — nothing is dropped or re-fetched, the
+other rows are already in the page, just marked `is-extra` and hidden by CSS
+until the button is clicked. The xlsx Actions sheet is unaffected — it
+already has its own auto-filter on the `Priority` column for the same job in
+Excel.
+
+**Sales Rank.** Both the Actions and Attention sheets (and their HTML
+equivalents) also carry a `Sales Rank` column: the product's 1-based rank by
+last-7-day sales among everything this run covered (best seller = 1), same
+numbering as the `Rank` column on the Top Sellers sheet. `Priority` says how
+urgent the gap is; `Sales Rank` says how much volume is behind it — a P1 on
+your #3 seller and a P1 on your #180th are the same urgency tier but not the
+same stakes, and only one of those columns tells you which is which. It's
+set once, in `rules/engine.run()` (for decisions) and
+`rules/priority.assess_priorities()` (for `RegionPriority`), from the same
+ranking `top_n`/`rank_by_sales` produced — no rule computes it itself, and it
+relies on the caller having already sorted `products` by sales before either
+function runs (true of every CLI path).
 
 A product with no gap on either side, or no sales in the last 7 days,
 contributes no `RegionPriority` row at all — not even a blank-priority one.

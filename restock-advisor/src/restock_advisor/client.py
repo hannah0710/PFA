@@ -7,6 +7,7 @@ inspected rather than relying on raise_for_status.
 """
 
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -30,6 +31,14 @@ ERROR_UNLOGIN = 1004
 ERROR_UNAUTHORIZED = 1005
 _AUTH_ERRORS = {ERROR_LOGIN_EXPIRED, ERROR_UNLOGIN, ERROR_UNAUTHORIZED}
 
+#: A page over the whole catalog (no `--top` cap) sorts and aggregates across
+#: every matching product server-side, and can genuinely take longer than a
+#: small top-N pull — this is not a hung connection, just a slow query. One
+#: retry also covers an ordinary dropped connection on a long-running pull.
+_MAX_ATTEMPTS = 3
+_RETRY_BACKOFF_SECONDS = 5.0
+_RETRYABLE_EXCEPTIONS = (httpx.TimeoutException, httpx.ConnectError)
+
 
 class PfaApiError(RuntimeError):
     def __init__(self, error_code: Optional[int], message: str):
@@ -50,7 +59,7 @@ def _local_offset_hours() -> int:
 class RestockClient:
     """Talks to the report endpoints as the logged-in user."""
 
-    def __init__(self, token: str, timeout: float = 90.0):
+    def __init__(self, token: str, timeout: float = 240.0):
         self._client = httpx.Client(
             timeout=timeout,
             headers={
@@ -71,6 +80,30 @@ class RestockClient:
 
     def close(self) -> None:
         self._client.close()
+
+    def _get(self, url: str) -> httpx.Response:
+        return self._request("GET", url)
+
+    def _post(self, url: str, data: dict) -> httpx.Response:
+        return self._request("POST", url, data=data)
+
+    def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """GET/POST with a short retry on a timeout or dropped connection.
+
+        Only retries the transport-level failures above — a real error from
+        the server (auth, bad filter) comes back as HTTP 200 with an
+        errorCode and is handled by `_unwrap`, not here.
+        """
+        last_exc: Optional[Exception] = None
+        for attempt in range(_MAX_ATTEMPTS):
+            try:
+                return self._client.request(method, url, **kwargs)
+            except _RETRYABLE_EXCEPTIONS as exc:
+                last_exc = exc
+                if attempt < _MAX_ATTEMPTS - 1:
+                    time.sleep(_RETRY_BACKOFF_SECONDS * (attempt + 1))
+        assert last_exc is not None
+        raise last_exc
 
     def _unwrap(self, response: httpx.Response) -> Any:
         # The error envelope has to be read before the status code is judged:
@@ -97,7 +130,7 @@ class RestockClient:
         fails with an auth errorCode when the identity is stale.
         """
         if self._model is None:
-            self._model = self._unwrap(self._client.get(MODEL_URL))
+            self._model = self._unwrap(self._get(MODEL_URL))
         return self._model
 
     def base_filter(self, **overrides) -> dict:
@@ -135,7 +168,7 @@ class RestockClient:
                 filter_ if filter_ is not None else self.base_filter()
             ),
         }
-        payload = self._unwrap(self._client.post(PAGED_URL, data=body))
+        payload = self._unwrap(self._post(PAGED_URL, body))
         return payload.get("rows") or [], payload.get("total") or 0
 
     def fetch_top(
@@ -155,7 +188,7 @@ class RestockClient:
         base filter, which the page merges the product and warehouse into.
         """
         if self._arrivals_filter is None:
-            model = self._unwrap(self._client.get(ARRIVALS_MODEL_URL))
+            model = self._unwrap(self._get(ARRIVALS_MODEL_URL))
             self._arrivals_filter = dict((model or {}).get("filter") or {})
 
         filter_ = {
@@ -170,7 +203,7 @@ class RestockClient:
             ),
             "filter": json.dumps(filter_),
         }
-        payload = self._unwrap(self._client.post(ARRIVALS_PAGED_URL, data=body))
+        payload = self._unwrap(self._post(ARRIVALS_PAGED_URL, body))
         return payload.get("rows") or []
 
     def fetch_all(

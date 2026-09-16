@@ -45,6 +45,12 @@ def test_top_n_never_exceeds_available(raw_rows):
     assert len(top_n(products, 500)) == len(products)
 
 
+def test_top_n_of_none_means_every_product(raw_rows):
+    """`--top` omitted (the CLI default) — no cap at all, not a silent 200."""
+    products = wash_rows(raw_rows)
+    assert top_n(products, None) == rank_by_sales(products)
+
+
 def test_registered_rules_run_from_the_registry(raw_rows):
     """Importing the rules package is what populates the registry, so a rule
     added there reaches `run()` without any CLI change."""
@@ -56,6 +62,17 @@ def test_registered_rules_run_from_the_registry(raw_rows):
 def test_engine_with_no_rules_produces_nothing(raw_rows):
     products = wash_rows(raw_rows)
     assert engine.run(products, warehouse_names(products), rules=[]) == []
+
+
+def test_decisions_carry_the_products_sales_rank(raw_rows):
+    """Every decision is stamped with its product's 1-based sales rank (best
+    seller = 1) from the same ordering `top_n`/the Top Sellers sheet use — a
+    rule doesn't have to compute this itself (see rules/engine.py)."""
+    products = rank_by_sales(wash_rows(raw_rows))
+    ranks = {p.product_id: i for i, p in enumerate(products, start=1)}
+    decisions = engine.run(products, warehouse_names(products))
+    assert decisions  # this fixture has real gaps
+    assert all(d.sales_rank == ranks[d.product_id] for d in decisions)
 
 
 def test_workbook_totals_match_their_warehouse_columns(tmp_path, raw_rows):

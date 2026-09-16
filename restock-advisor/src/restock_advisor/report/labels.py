@@ -18,10 +18,8 @@ from restock_advisor.rules.lock_cover import (
     POOL_EXPECTED,
     POOL_ON_HAND,
 )
-from restock_advisor.rules.lock_cover import BLOCKED_BELOW_FLOOR as _LOCK_BELOW_FLOOR
 from restock_advisor.rules.retail_cover import ACTION as REPLENISH_RETAIL
 from restock_advisor.rules.retail_cover import BLOCKED_NO_LOCK
-from restock_advisor.rules.retail_cover import BLOCKED_BELOW_FLOOR as _RETAIL_BELOW_FLOOR
 
 SITE_ZH = {
     "CA": "洛杉矶",
@@ -38,16 +36,13 @@ POOL_ZH = {
 #: Moving stock that is already locked into the e-commerce pool.
 TRANSFER_ZH = "锁定库存转电商仓"
 
-#: Why R1/R2 found a real gap but produced no decision — same two English
-#: strings from each rule collapse to the same Chinese text; the Attention
-#: sheet shows this next to the gap so a reader knows whether to chase
-#: procurement (nothing there at all) or just note it (there's something, the
-#: move is just too small to bother with today).
+#: Why R1/R2 found a real gap but produced no decision — the Attention sheet
+#: shows this next to the gap so a reader knows to chase procurement (nothing
+#: there at all, or not even one whole case of it — there is no minimum-size
+#: floor below that any more, see rules/retail_cover.py's module docstring).
 BLOCKED_REASON_ZH = {
     BLOCKED_NO_LOCK: "批发仓没有已锁现货可调",
     BLOCKED_NOTHING_LOCKABLE: "批发仓没有可锁库存（现货+期货）",
-    _RETAIL_BELOW_FLOOR: "有货源，但可执行量低于最小操作量",
-    _LOCK_BELOW_FLOOR: "有货源，但可执行量低于最小操作量",
 }
 
 
@@ -55,6 +50,15 @@ def blocked_reason_zh(reason: Optional[str]) -> str:
     if not reason:
         return ""
     return BLOCKED_REASON_ZH.get(reason, reason)
+
+
+def px_reason_zh(cases: int) -> str:
+    """Attention-sheet reason for a side that's viable but PX: real cases
+    moved/locked, but not from `blocked_reason` — the source itself is too
+    thin to matter even fully drained (see rules/priority.py). Takes the
+    case count so the reader can see it wasn't nothing, just not enough."""
+    moved = f"已执行 {cases:,} 箱" if cases else "已执行部分库存"
+    return f"{moved}，但源头总量不足一周需求，即使全部提出/锁定也无济于事（PX）"
 
 
 def chinese_action(decision: Decision) -> str:

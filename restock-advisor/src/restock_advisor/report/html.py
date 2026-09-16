@@ -8,14 +8,22 @@ from jinja2 import Environment
 from markupsafe import Markup
 
 from restock_advisor.models import Decision, ProductRow
-from restock_advisor.report.labels import blocked_reason_zh
+from restock_advisor.report.labels import blocked_reason_zh, px_reason_zh
 from restock_advisor.rules.priority import (
+    P0,
+    P1,
     RANK,
     RegionPriority,
     attention_rows,
     index_by_product_region,
     priority_for_decision,
 )
+
+#: Tiers shown on the Recommended actions panel by default — P2 (and the rare
+#: PX that still reaches this sheet; see rules/priority.py) are worth doing
+#: but not urgent, and a long tail of them drowns out the P0/P1 rows someone
+#: actually needs to act on today. "Show all" reveals the rest in place.
+_DEFAULT_ACTION_TIERS = {P0, P1}
 from restock_advisor.wash import thumbnail_url
 
 _TEMPLATE = """<!doctype html>
@@ -81,6 +89,14 @@ _TEMPLATE = """<!doctype html>
   .tier-P1 { background: var(--warn); color: #1a1a1a; }
   .tier-P2 { background: transparent; color: var(--muted); border: 1px solid var(--line); }
   .tier-PX { background: #7c3aed; color: #fff; }
+  .panel h2.with-toggle { display: flex; align-items: center; justify-content: space-between;
+                           gap: 12px; }
+  .btn-toggle { flex: none; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+                padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line);
+                background: var(--panel); color: var(--accent); white-space: nowrap; }
+  .btn-toggle:hover { border-color: var(--accent); }
+  tr.is-extra { display: none; }
+  .panel.show-all tr.is-extra { display: table-row; }
 </style>
 </head>
 <body>
@@ -99,22 +115,32 @@ _TEMPLATE = """<!doctype html>
   </div>
 
   <div class="panel">
-    <h2>Recommended actions{% if decisions %} — {{ decisions|length }} across {{ action_products }} products{% endif %}</h2>
+    <h2{% if decisions %} class="with-toggle"{% endif %}>
+      <span>Recommended actions{% if decisions %} — {{ decisions|length }} across {{ action_products }} products{% if hidden_action_count %} · showing {{ shown_action_count }} P0/P1{% endif %}{% endif %}</span>
+      {% if hidden_action_count %}
+      <button type="button" class="btn-toggle"
+              data-show-all="Show all ({{ decisions|length }})"
+              data-filtered="Show P0/P1 only ({{ shown_action_count }})"
+              onclick="var p=this.closest('.panel'); var all=p.classList.toggle('show-all');
+                       this.textContent = all ? this.dataset.filtered : this.dataset.showAll;">Show all ({{ decisions|length }})</button>
+      {% endif %}
+    </h2>
     {% if decisions %}
     <div class="scroll"><table>
       <thead><tr>
-        <th>SKU</th><th>Description</th><th>Action</th><th>Priority</th><th>From</th><th>To</th>
+        <th>SKU</th><th>Description</th><th>Action</th><th>Priority</th><th class="num">Sales Rank</th><th>From</th><th>To</th>
         <th class="num">Order Qty</th><th class="num">Cases</th><th>Against</th>
         <th class="num">Source</th><th class="num">Unfilled</th>
         <th class="num">Cover</th><th class="num">Required</th><th>Why</th>
       </tr></thead>
       <tbody>
       {% for d in decisions %}
-        <tr>
+        <tr{% if not d.is_default_shown %} class="is-extra"{% endif %}>
           <td class="sku">{{ d.sku }}</td>
           <td><span class="desc">{{ d.description }}</span></td>
           <td>{{ d.action }}</td>
           <td>{{ tier(d.priority) }}</td>
+          <td class="num">{{ fmt(d.sales_rank) }}</td>
           <td>{{ d.from_warehouse or '' }}</td>
           <td>{{ d.to_warehouse or '' }}</td>
           <td class="num"><b>{{ fmt(d.quantity) }}</b></td>
@@ -136,11 +162,12 @@ _TEMPLATE = """<!doctype html>
   </div>
 
   <div class="panel">
-    <h2>Attention{% if attention %} — {{ attention|length }} gap{{ 's' if attention|length != 1 else '' }} with no executable action{% endif %}</h2>
+    <h2>Attention{% if attention %} — {{ attention|length }} gap{{ 's' if attention|length != 1 else '' }} blocked or PX{% endif %}</h2>
     {% if attention %}
     <div class="scroll"><table>
       <thead><tr>
         <th>SKU</th><th>Description</th><th>Region</th><th>Type</th><th>Priority</th>
+        <th class="num">Sales Rank</th>
         <th class="num">Gap (pcs)</th><th class="num">Gap (cases)</th>
         <th class="num">Cover</th><th>Reason</th><th>Rule</th>
       </tr></thead>
@@ -152,6 +179,7 @@ _TEMPLATE = """<!doctype html>
           <td>{{ a.region }}</td>
           <td>{{ a.type }}</td>
           <td>{{ tier(a.priority) }}</td>
+          <td class="num">{{ fmt(a.sales_rank) }}</td>
           <td class="num">{{ fmt(a.gap) }}</td>
           <td class="num">{{ fmt(a.gap_cases) }}</td>
           <td class="num">{{ a.cover_days }}</td>
@@ -162,7 +190,7 @@ _TEMPLATE = """<!doctype html>
       </tbody>
     </table></div>
     {% else %}
-    <p class="empty">Nothing blocked — every real gap this run produced a decision.</p>
+    <p class="empty">Nothing to flag — every real gap produced a decision, and none of them were PX.</p>
     {% endif %}
   </div>
 
@@ -274,9 +302,17 @@ class _DecisionView:
         self.to_warehouse = decision.to_warehouse
         self.description = descriptions.get(decision.product_id, "")
         self.cases = "" if decision.quantity_cases is None else f"{decision.quantity_cases:,}"
-        # PX never reaches here — see rules/priority.py — so this is only ever
-        # P0/P1/P2/"" (unmapped region).
+        # A viable decision can still be PX (see rules/priority.py) — cli.py
+        # filters those to Attention before calling `write_html`, so in the
+        # real report this is only ever P0/P1/P2/"" (unmapped region). Not
+        # guaranteed by this class itself if a caller skips that filtering.
         self.priority = priority
+        #: Whether this row is visible before "Show all" is clicked — see
+        #: `_DEFAULT_ACTION_TIERS`.
+        self.is_default_shown = priority in _DEFAULT_ACTION_TIERS
+        #: 1-based rank by last-7-day sales — same numbering as the Top
+        #: Sellers panel's `#` column.
+        self.sales_rank = decision.sales_rank
         # Rule-specific; a lock or transfer rule leaves these unset.
         cover = decision.details.get("cover_days")
         required = decision.details.get("required_days")
@@ -294,12 +330,14 @@ class _AttentionView:
     rows the xlsx Attention sheet lists, one per blocked side."""
 
     def __init__(self, sku: str, description: str, region: str, kind: str, priority: str,
-                 gap: float, gap_cases: int, cover_days: float, reason: str, rule_id: str):
+                 gap: float, gap_cases: int, cover_days: float, reason: str, rule_id: str,
+                 sales_rank: Optional[int] = None):
         self.sku = sku
         self.description = description
         self.region = region
         self.type = kind
         self.priority = priority
+        self.sales_rank = sales_rank
         self.gap = gap
         self.gap_cases = gap_cases
         self.cover_days = "" if cover_days is None else f"{cover_days:,.1f}"
@@ -313,24 +351,38 @@ def _attention_views(
     rows: list[_AttentionView] = []
     for rp in attention_rows(priorities):
         description = descriptions.get(rp.product_id, "")
-        if rp.transfer_assessment is not None and not rp.transfer_assessment.viable:
+        if rp.transfer_needs_attention:
+            assessment = rp.transfer_assessment
+            reason = (
+                blocked_reason_zh(assessment.blocked_reason)
+                if not assessment.viable
+                else px_reason_zh(assessment.moving_cases)
+            )
             rows.append(
                 _AttentionView(
                     rp.sku, description, rp.region, "Transfer", rp.transfer_priority,
-                    rp.transfer_assessment.shortfall, rp.transfer_assessment.need_cases,
-                    rp.transfer_assessment.cover_days,
-                    blocked_reason_zh(rp.transfer_assessment.blocked_reason),
+                    assessment.shortfall, assessment.need_cases,
+                    assessment.cover_days,
+                    reason,
                     "R1-retail-cover",
+                    rp.sales_rank,
                 )
             )
-        if rp.lock_assessment is not None and not rp.lock_assessment.viable:
+        if rp.lock_needs_attention:
+            assessment = rp.lock_assessment
+            reason = (
+                blocked_reason_zh(assessment.blocked_reason)
+                if not assessment.viable
+                else px_reason_zh(assessment.locking_cases)
+            )
             rows.append(
                 _AttentionView(
                     rp.sku, description, rp.region, "Lock", rp.lock_priority,
-                    rp.lock_assessment.gap, rp.lock_assessment.need_cases,
-                    rp.lock_assessment.cover_days,
-                    blocked_reason_zh(rp.lock_assessment.blocked_reason),
+                    assessment.gap, assessment.need_cases,
+                    assessment.cover_days,
+                    reason,
                     "R2-lock-cover",
+                    rp.sales_rank,
                 )
             )
     # Most urgent first, biggest gap first within a tier — same order as Actions.
@@ -405,6 +457,7 @@ def write_html(
         )
     ]
     attention_views = _attention_views(priorities, descriptions)
+    shown_action_count = sum(1 for d in decision_views if d.is_default_shown)
     html = template.render(
         generated=datetime.now().strftime("%Y-%m-%d %H:%M"),
         source=source,
@@ -412,6 +465,8 @@ def write_html(
         decisions=decision_views,
         attention=attention_views,
         action_products=len(by_product),
+        shown_action_count=shown_action_count,
+        hidden_action_count=len(decision_views) - shown_action_count,
         active=active,
         total_available=total_available,
         low_cover=sum(1 for v in views if v.low_cover),

@@ -2,14 +2,14 @@
 
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Union
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from restock_advisor.models import Decision, ProductRow
-from restock_advisor.report.labels import blocked_reason_zh, chinese_action
+from restock_advisor.report.labels import blocked_reason_zh, chinese_action, px_reason_zh
 from restock_advisor.rules.priority import (
     RANK,
     RegionPriority,
@@ -137,11 +137,14 @@ def _write_actions(
         # Chinese header to match its contents — the column exists for the
         # people who execute these in the ERP.
         ("操作类型", "_zh", None, 24),
-        # PX never reaches this sheet — a decision only exists when R1/R2
-        # found something viable to draw on, and PX by definition means they
-        # didn't (see rules/priority.py). So this column only ever reads
-        # P0/P1/P2; PX gaps live on the Attention sheet instead.
+        # A viable decision can still be PX (see rules/priority.py) — cli.py
+        # filters those out before calling `write_workbook`, so in the real
+        # report this column only ever reads P0/P1/P2 and a PX gap lands on
+        # the Attention sheet instead. Not a hard guarantee of this function
+        # itself: a caller that passes unfiltered decisions (some tests do)
+        # will see PX here too.
         ("Priority", "_priority", None, 9),
+        ("Sales Rank", "sales_rank", _INT, 11),
         ("From WH", "from_warehouse", None, 13),
         ("To WH", "to_warehouse", None, 13),
         ("Order Qty", "quantity", _INT, 11),
@@ -209,15 +212,19 @@ def _write_actions(
 def _write_attention(
     sheet, priorities: Sequence[RegionPriority], products: Sequence[ProductRow]
 ) -> None:
-    """SKU x region gaps R1/R2 found real but couldn't turn into a decision.
+    """SKU x region gaps that Actions can't show cleanly, for one of two
+    reasons — the Reason column says which:
 
-    These never reach the Actions sheet — a decision only exists when the
-    rule found something viable to draw on — so without this sheet a P0/PX
-    stockout with nothing to move would be invisible anywhere except the
-    Run Info counts. Priority here can be P0/P1/P2 *or* PX: a gap can be
-    blocked by R1/R2's own execution floor (some source, just not enough
-    cases to bother with today) without being PX (source structurally too
-    thin to matter) — the Reason column says which.
+    * blocked — R1/R2 found a gap but nothing rounded up to even one whole
+      case, so there's no decision at all.
+    * viable but PX — a decision *was* produced (real cases moved or
+      locked), but the region's raw source is too thin to matter even fully
+      drained, so it's held out of Actions and reported here instead (see
+      rules/priority.py, `needs_attention`).
+
+    Priority here can be P0/P1/P2 *or* PX, independently of which of the two
+    reasons above applies — a gap can be blocked without being PX (the raw
+    source is thin but not quite under a week's demand), or the reverse.
     """
     sheet.title = "Attention"
     descriptions = {p.product_id: p.name for p in products}
@@ -228,6 +235,7 @@ def _write_attention(
         ("Region", "region", None, 8),
         ("Type", "type", None, 10),
         ("Priority", "priority", None, 9),
+        ("Sales Rank", "sales_rank", _INT, 11),
         ("Gap (pcs)", "gap", _INT, 11),
         ("Gap (cases)", "gap_cases", _INT, 12),
         ("Cover Days", "cover_days", _DEC, 11),
@@ -240,7 +248,13 @@ def _write_attention(
     rows = []
     for rp in attention_rows(priorities):
         description = descriptions.get(rp.product_id, "")
-        if rp.transfer_assessment is not None and not rp.transfer_assessment.viable:
+        if rp.transfer_needs_attention:
+            assessment = rp.transfer_assessment
+            reason = (
+                blocked_reason_zh(assessment.blocked_reason)
+                if not assessment.viable
+                else px_reason_zh(assessment.moving_cases)
+            )
             rows.append(
                 {
                     "sku": rp.sku,
@@ -248,14 +262,21 @@ def _write_attention(
                     "region": rp.region,
                     "type": "Transfer",
                     "priority": rp.transfer_priority,
-                    "gap": rp.transfer_assessment.shortfall,
-                    "gap_cases": rp.transfer_assessment.need_cases,
-                    "cover_days": rp.transfer_assessment.cover_days,
-                    "reason": blocked_reason_zh(rp.transfer_assessment.blocked_reason),
+                    "sales_rank": rp.sales_rank,
+                    "gap": assessment.shortfall,
+                    "gap_cases": assessment.need_cases,
+                    "cover_days": assessment.cover_days,
+                    "reason": reason,
                     "rule_id": "R1-retail-cover",
                 }
             )
-        if rp.lock_assessment is not None and not rp.lock_assessment.viable:
+        if rp.lock_needs_attention:
+            assessment = rp.lock_assessment
+            reason = (
+                blocked_reason_zh(assessment.blocked_reason)
+                if not assessment.viable
+                else px_reason_zh(assessment.locking_cases)
+            )
             rows.append(
                 {
                     "sku": rp.sku,
@@ -263,10 +284,11 @@ def _write_attention(
                     "region": rp.region,
                     "type": "Lock",
                     "priority": rp.lock_priority,
-                    "gap": rp.lock_assessment.gap,
-                    "gap_cases": rp.lock_assessment.need_cases,
-                    "cover_days": rp.lock_assessment.cover_days,
-                    "reason": blocked_reason_zh(rp.lock_assessment.blocked_reason),
+                    "sales_rank": rp.sales_rank,
+                    "gap": assessment.gap,
+                    "gap_cases": assessment.need_cases,
+                    "cover_days": assessment.cover_days,
+                    "reason": reason,
                     "rule_id": "R2-lock-cover",
                 }
             )
@@ -275,7 +297,7 @@ def _write_attention(
         sheet.cell(
             row=2,
             column=1,
-            value="Nothing blocked — every real gap this run produced a decision.",
+            value="Nothing to flag — every real gap produced a decision, and none of them were PX.",
         ).font = Font(italic=True)
 
     ordered = sorted(rows, key=lambda r: (RANK[r["priority"]], -r["gap"]))
@@ -366,7 +388,7 @@ def build_manifest(
     warehouses: Sequence[str],
     total_available: int,
     active: int,
-    top_n: int,
+    top_n: Union[int, str],
     filter_: dict,
     source: str,
     decisions: int = 0,

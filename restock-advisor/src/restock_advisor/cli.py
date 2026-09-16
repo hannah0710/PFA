@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
+import httpx
 import typer
 
 from restock_advisor import config
@@ -18,11 +19,13 @@ from restock_advisor.report.workbook import build_manifest, write_workbook
 from restock_advisor.rules import engine
 from restock_advisor.rules import lock_cover
 from restock_advisor.rules.priority import (
+    PX,
     RANK,
     assess_priorities,
     attention_tier_counts,
     decision_tier_counts,
     index_by_product_region,
+    priority_for_decision,
 )
 from restock_advisor.rules.retail_cover import blocked_summary
 from restock_advisor.wash import warehouse_names, wash_rows
@@ -48,6 +51,18 @@ def _auth_message(exc: PfaApiError) -> str:
     return f"The API rejected the request — {exc}"
 
 
+def _network_message(exc: httpx.HTTPError) -> str:
+    # RestockClient already retries a timeout or dropped connection a couple
+    # of times on its own (see client.py) — reaching here means it gave up,
+    # most likely because a full, uncapped pull is a genuinely heavy query.
+    return (
+        f"Couldn't reach biz.pfa.com ({exc.__class__.__name__}: {exc}). "
+        "This can happen on a large, uncapped pull (no --top) if the query "
+        "takes too long, or from a flaky connection. Try again, or add "
+        "--top to pull a smaller slice first."
+    )
+
+
 def _login() -> str:
     try:
         return get_token()
@@ -58,8 +73,10 @@ def _login() -> str:
 
 @app.command()
 def run(
-    top: int = typer.Option(
-        config.DEFAULT_TOP_N, help="How many top sellers to report on."
+    top: Optional[int] = typer.Option(
+        None,
+        help="Limit the report to the top N sellers by last-7-day qty. "
+        "Omit to cover every matching product — the default.",
     ),
     out_dir: Optional[Path] = typer.Option(
         None, "--out-dir", help="Where to write the run folder (default: ./out)."
@@ -74,8 +91,10 @@ def run(
     all_products: bool = typer.Option(
         False,
         "--all",
-        help="Fetch every matching product, not just the top N (slower; the "
-        "report still covers the top N).",
+        help="Fetch every matching product even when --top caps the report "
+        "(gives an accurate total-available count without widening the "
+        "report). Has no effect without --top — without it, every run "
+        "already fetches everything.",
     ),
 ) -> None:
     """Log in, pull the report, wash it, and write the run folder."""
@@ -97,7 +116,7 @@ def run(
     warehouses = warehouse_names(products)
 
     arrivals = _parse_arrivals(raw_arrivals)
-    decisions = engine.run(ranked, warehouses, expected_arrivals=arrivals)
+    all_decisions = engine.run(ranked, warehouses, expected_arrivals=arrivals)
     # Shortfalls with nothing locked at that warehouse can't be transferred, so
     # they're left out of the output; the count keeps a short action list from
     # reading as "little to do".
@@ -113,6 +132,17 @@ def run(
     # "more urgent than P0".
     priorities = assess_priorities(ranked, warehouses, expected_arrivals=arrivals)
     priority_index = index_by_product_region(priorities)
+
+    # A decision can be real (something rounded up to a case) and still be
+    # PX — the region's raw source is too thin to matter even fully drained.
+    # That's the same "this lever doesn't fix it" problem PX names everywhere
+    # else, so it's held out of Actions and reported on Attention instead,
+    # next to the blocked rows (see rules/priority.py, `needs_attention`).
+    decisions = [
+        d for d in all_decisions if priority_for_decision(d, priority_index) != PX
+    ]
+    px_redirected = len(all_decisions) - len(decisions)
+
     action_tiers = decision_tier_counts(decisions, priority_index)
     attention_tiers = attention_tier_counts(priorities)
 
@@ -121,7 +151,7 @@ def run(
         warehouses=warehouses,
         total_available=total,
         active=active_count(ranked),
-        top_n=top,
+        top_n=top if top is not None else "all (no limit)",
         filter_=json.dumps(filter_, sort_keys=True),
         source=source,
         decisions=len(decisions),
@@ -150,42 +180,51 @@ def run(
     )
 
     active = active_count(ranked)
-    typer.echo(f"\n{len(ranked)} products · {active} sold in the last 7 days")
+    scope = f"top {top}" if top is not None else "every matching product"
+    typer.echo(f"\n{len(ranked)} products ({scope}) · {active} sold in the last 7 days")
     if active < len(ranked):
         typer.secho(
             f"  {len(ranked) - active} of them had no sales in the last 7 days — "
             "the catalog ran out of sellers before the cutoff.",
             fg=typer.colors.YELLOW,
         )
-    if decisions:
-        flagged = len({d.product_id for d in decisions})
-        typer.secho(
-            f"  {len(decisions)} actions across {flagged} products"
-            f" · {sum(d.quantity or 0 for d in decisions):,.0f} pcs",
-            fg=typer.colors.CYAN,
-        )
-        for action, count in Counter(d.action for d in decisions).most_common():
-            rows_for = [d for d in decisions if d.action == action]
-            where = Counter(d.to_warehouse for d in rows_for).most_common()
+    if decisions or px_redirected:
+        if decisions:
+            flagged = len({d.product_id for d in decisions})
             typer.secho(
-                f"    {action}: {count} ("
-                + ", ".join(f"{n} {w}" for w, n in where)
-                + f") · {sum(d.quantity or 0 for d in rows_for):,.0f} pcs",
+                f"  {len(decisions)} actions across {flagged} products"
+                f" · {sum(d.quantity or 0 for d in decisions):,.0f} pcs",
                 fg=typer.colors.CYAN,
             )
-        if action_tiers:
+            for action, count in Counter(d.action for d in decisions).most_common():
+                rows_for = [d for d in decisions if d.action == action]
+                where = Counter(d.to_warehouse for d in rows_for).most_common()
+                typer.secho(
+                    f"    {action}: {count} ("
+                    + ", ".join(f"{n} {w}" for w, n in where)
+                    + f") · {sum(d.quantity or 0 for d in rows_for):,.0f} pcs",
+                    fg=typer.colors.CYAN,
+                )
+            if action_tiers:
+                typer.secho(
+                    "    priority: "
+                    + ", ".join(
+                        f"{n} {tier}"
+                        for tier, n in sorted(action_tiers.items(), key=lambda kv: RANK[kv[0]])
+                    ),
+                    fg=typer.colors.CYAN,
+                )
+            review = [d for d in decisions if d.needs_review]
+            if review:
+                typer.secho(
+                    f"    {len(review)} need a human check — see the Reason column",
+                    fg=typer.colors.YELLOW,
+                )
+        if px_redirected:
             typer.secho(
-                "    priority: "
-                + ", ".join(
-                    f"{n} {tier}"
-                    for tier, n in sorted(action_tiers.items(), key=lambda kv: RANK[kv[0]])
-                ),
-                fg=typer.colors.CYAN,
-            )
-        review = [d for d in decisions if d.needs_review]
-        if review:
-            typer.secho(
-                f"    {len(review)} need a human check — see the Reason column",
+                f"  {px_redirected} action(s) drew on at least 1 case but the "
+                "source is PX-thin (wouldn't cover a week even fully drained) — "
+                "moved to Attention instead of Actions",
                 fg=typer.colors.YELLOW,
             )
     elif engine.REGISTRY:
@@ -206,7 +245,7 @@ def run(
             )
     if attention_tiers:
         typer.secho(
-            "  attention (real gap, no lever pulled): "
+            "  attention (blocked, or PX even though something moved): "
             + ", ".join(
                 f"{n} {tier}"
                 for tier, n in sorted(attention_tiers.items(), key=lambda kv: RANK[kv[0]])
@@ -222,7 +261,7 @@ def run(
 
 
 def _gather(
-    top: int, all_products: bool, raw_dir: Path
+    top: Optional[int], all_products: bool, raw_dir: Path
 ) -> tuple[list[dict], int, dict, str, dict]:
     """Everything the run needs from the portal, on one login.
 
@@ -240,7 +279,10 @@ def _gather(
                 encoding="utf-8",
             )
 
-            if all_products:
+            # No --top means the report itself is uncapped, so there is no
+            # reason to fetch only a page of it — get everything, the same
+            # way --all does when --top is set.
+            if all_products or top is None:
                 rows = client.fetch_all(filter_=filter_)
                 total = len(rows)
             else:
@@ -261,12 +303,15 @@ def _gather(
     except PfaApiError as exc:
         _fail(_auth_message(exc))
         raise
+    except httpx.HTTPError as exc:
+        _fail(_network_message(exc))
+        raise
 
     return rows, total, filter_, "biz.pfa.com live pull", arrivals
 
 
 def _fetch_arrivals(
-    client: RestockClient, rows: list[dict], top: int, raw_dir: Path
+    client: RestockClient, rows: list[dict], top: Optional[int], raw_dir: Path
 ) -> dict:
     """Delivery dates for the products that might lock expected stock.
 
@@ -289,9 +334,11 @@ def _fetch_arrivals(
             raw[f"{product_id}|{warehouse}"] = client.fetch_expected_arrivals(
                 product_id, product.sku, product.warehouses[warehouse].warehouse_id
             )
-        except PfaApiError as exc:
+        except (PfaApiError, httpx.HTTPError) as exc:
             # One bad lookup shouldn't sink the run: without a date the rule
-            # falls back to locking stock on hand, and says so.
+            # falls back to locking stock on hand, and says so. (The client
+            # already retries a timeout a couple of times on its own — this
+            # only catches one that didn't recover.)
             typer.secho(
                 f"  arrival lookup failed for {product.sku} at {warehouse} ({exc})",
                 fg=typer.colors.YELLOW,
@@ -348,6 +395,9 @@ def dump_schema(
             batch, total = client.fetch_page(page=1, page_size=max(rows, 1))
     except PfaApiError as exc:
         _fail(_auth_message(exc))
+        raise
+    except httpx.HTTPError as exc:
+        _fail(_network_message(exc))
         raise
 
     payload = {"total": total, "rows": batch[:rows]}
