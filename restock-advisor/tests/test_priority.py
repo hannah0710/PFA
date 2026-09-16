@@ -122,6 +122,22 @@ def test_transfer_px_when_locked_source_cant_cover_a_week():
     assert result.transfer_priority == PX
 
 
+def test_viable_px_transfer_still_needs_attention():
+    """A PX side can still be viable (something real rounded up to a case —
+    see the previous test: CA moves 100 cases here). That movement doesn't
+    make the gap go away, so it's flagged the same as a blocked one, not
+    treated as handled."""
+    product = make_product(
+        avg_daily=100.0,
+        ca={"retail_saleable": 60, "wholesale_locked_local": 100},  # < 7*30=210
+    )
+    result = ca_priority(product)
+    assert result.transfer_priority == PX
+    assert result.transfer_assessment.viable  # a real 100-case movement exists
+    assert result.transfer_needs_attention
+    assert result.needs_attention
+
+
 def test_transfer_px_sums_heller_and_ethel():
     """NJ's supply chain is Heller then Ethel; PX asks whether the *combined*
     pool clears a week of demand, not either warehouse alone."""
@@ -189,7 +205,13 @@ def test_lock_px_overrides_a_comfortable_looking_cover_days():
         avg_daily=100.0,
         ca={"wholesale_locked_local": 1500, "wholesale_saleable": 50},  # < 210
     )
-    assert ca_priority(product).lock_priority == PX
+    result = ca_priority(product)
+    assert result.lock_priority == PX
+    # The 50 unlocked pieces still round up to 50 cases and get locked (a
+    # real, viable decision) — PX flags that it isn't enough, not that
+    # nothing happened.
+    assert result.lock_assessment.viable
+    assert result.lock_needs_attention
 
 
 def test_lock_px_when_nothing_unlocked_is_left():

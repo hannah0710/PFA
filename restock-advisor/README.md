@@ -340,29 +340,54 @@ fast SKU than a slow one).
 **Where it surfaces:**
 
 - **Actions sheet / HTML "Recommended actions"** — a `Priority` column, one
-  tier per decision row. Always P0/P1/P2 in practice: a decision only exists
-  when R1/R2 found something viable to draw on, and PX by definition means
-  they didn't. Sorted most-urgent-first.
-- **Attention sheet / HTML "Attention" panel** — the gaps that never reach
-  Actions because nothing was viable: one row per blocked side (transfer,
-  lock), with the gap size, `cover_days`, and the Chinese blocked-reason text
-  (`report/labels.py`). This can be P0/P1/P2 *or* PX — a gap blocked because
-  nothing rounds up to a case can still show a real day-count tier here even
-  when it isn't PX (see above); PX shows up when the source itself is thin
-  relative to demand.
+  tier per decision row. Always P0/P1/P2: a decision only exists when R1/R2
+  found something viable to draw on, and `cli.py` holds PX ones out even when
+  they are viable (see below) — so this column never reads PX in the real
+  report. Sorted most-urgent-first.
+- **Attention sheet / HTML "Attention" panel** — gaps Actions can't show
+  cleanly, one row per flagged side (transfer, lock), for either of two
+  reasons the Reason column names: *blocked* (nothing viable — the Chinese
+  blocked-reason text from `report/labels.py`), or *viable but PX* (a real
+  decision existed — the Reason column says how many cases — but the
+  region's raw source is too thin to matter even fully drained; see below).
+  This can be P0/P1/P2 *or* PX independently of which of the two applies — a
+  gap blocked because nothing rounds up to a case can still show a real
+  day-count tier here even when it isn't PX.
 - **Run Info sheet / console summary** — tier counts for both Actions and
   Attention (`Priority — Actions P0`, `Priority — Attention PX`, …), built by
   `decision_tier_counts()` / `attention_tier_counts()` so the summary number
-  and the sheet it summarizes can't drift apart.
+  and the sheet it summarizes can't drift apart. The console also prints a
+  one-line count of how many decisions got redirected for being PX (`N
+  action(s) drew on at least 1 case but the source is PX-thin … moved to
+  Attention instead of Actions`) when any did.
+
+**PX decisions are redirected to Attention, not just flagged.** A decision
+can be real (something rounded up to at least a case) and still be PX — the
+region's *raw* source is too thin to matter even fully drained (see
+`_classify_transfer`/`_classify_lock`). Raising that as an Actions row reads
+as "go do this and the problem's solved", which isn't true — the actual
+problem is upstream (nothing was bought or locked in time). So `cli.py`
+computes `priority_for_decision()` for every decision `engine.run()`
+produces and holds the PX ones out of what goes to `decisions.xlsx` /
+`report.html`; `RegionPriority.needs_attention` (and the new
+`transfer_needs_attention` / `lock_needs_attention`) is what makes the
+matching row land on Attention instead, with a reason that names the case
+count that was actually moved/locked (`labels.px_reason_zh`) so the reader
+can see it wasn't nothing, just not enough. This filtering lives in `cli.py`,
+not in `write_workbook`/`write_html` themselves — a caller that passes
+`engine.run()`'s raw output straight to either of those (a few tests do, on
+purpose, to exercise the unfiltered rendering path) will still see PX rows
+in Actions.
 
 **HTML "Recommended actions" defaults to P0/P1.** With a couple hundred
 decisions a day, most of them P2, the ones someone should act on today get
 buried. The panel opens showing only P0/P1 rows, with a "Show all (N)" button
-that reveals the rest (P2, and the rare PX that still produced a decision) in
-place — nothing is dropped or re-fetched, the other rows are already in the
-page, just marked `is-extra` and hidden by CSS until the button is clicked.
-The xlsx Actions sheet is unaffected — it already has its own auto-filter on
-the `Priority` column for the same job in Excel.
+that reveals the rest (P2, plus PX in the rare case a caller skipped the
+`cli.py` filtering above) in place — nothing is dropped or re-fetched, the
+other rows are already in the page, just marked `is-extra` and hidden by CSS
+until the button is clicked. The xlsx Actions sheet is unaffected — it
+already has its own auto-filter on the `Priority` column for the same job in
+Excel.
 
 **Sales Rank.** Both the Actions and Attention sheets (and their HTML
 equivalents) also carry a `Sales Rank` column: the product's 1-based rank by

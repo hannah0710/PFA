@@ -52,6 +52,15 @@ def blocked_reason_zh(reason: Optional[str]) -> str:
     return BLOCKED_REASON_ZH.get(reason, reason)
 
 
+def px_reason_zh(cases: int) -> str:
+    """Attention-sheet reason for a side that's viable but PX: real cases
+    moved/locked, but not from `blocked_reason` — the source itself is too
+    thin to matter even fully drained (see rules/priority.py). Takes the
+    case count so the reader can see it wasn't nothing, just not enough."""
+    moved = f"已执行 {cases:,} 箱" if cases else "已执行部分库存"
+    return f"{moved}，但源头总量不足一周需求，即使全部提出/锁定也无济于事（PX）"
+
+
 def chinese_action(decision: Decision) -> str:
     """The operation's Chinese name, or "" when the combination isn't mapped.
 

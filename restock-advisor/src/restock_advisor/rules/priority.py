@@ -30,7 +30,11 @@ rounds up to a case, the source is certainly short of a week's demand too —
 but they're still two different tests, and a region can be PX while its
 side of R1/R2 was perfectly viable (see `needs_attention` below): a viable
 1-case movement can still leave the *rest* of the source too thin to matter
-for next time.
+for next time. `cli.py` treats that case like a blocked one for reporting
+purposes — the decision it produced still gets built (it's real, and still
+lands in `decisions.xlsx`'s row count), but it's kept out of the Actions
+sheet and surfaced on Attention instead, next to the blocked rows, so a
+"go do this" list doesn't include a movement that solves nothing.
 
 Region names ("NJ", "CA") match `LockRegion.name`; a retail-cover target's
 `warehouse` ("NJ(Heller)" / "CA") is mapped onto the same two names so a
@@ -101,19 +105,37 @@ class RegionPriority:
         return min(self.transfer_priority, self.lock_priority, key=lambda p: RANK[p])
 
     @property
-    def needs_attention(self) -> bool:
-        """A real gap that R1/R2 couldn't turn into an executable decision.
+    def transfer_needs_attention(self) -> bool:
+        """The transfer side belongs on the Attention sheet, not Actions.
 
-        True whenever either side is blocked — those rows never reach the
-        Actions sheet on their own, so this is what the Attention sheet keys
-        off of: it is *not* the same test as `combined == PX` (a PX transfer
-        next to a healthy P2 lock still needs the lock row surfaced, even
-        though the combined tier reads P2).
+        True when R1 couldn't turn the gap into a decision at all, *or* it
+        did but the region's own locked source is PX-thin — a movement that
+        drains a source too thin to cover a week doesn't read as "handled",
+        it reads as the same upstream problem PX names everywhere else
+        (nothing was bought/locked in time), so it gets the same treatment:
+        flagged for a person, not left in Actions looking closed.
         """
-        return bool(
-            (self.transfer_assessment is not None and not self.transfer_assessment.viable)
-            or (self.lock_assessment is not None and not self.lock_assessment.viable)
+        return self.transfer_assessment is not None and (
+            not self.transfer_assessment.viable or self.transfer_priority == PX
         )
+
+    @property
+    def lock_needs_attention(self) -> bool:
+        """The lock side belongs on the Attention sheet — see
+        `transfer_needs_attention`, same reasoning for R2."""
+        return self.lock_assessment is not None and (
+            not self.lock_assessment.viable or self.lock_priority == PX
+        )
+
+    @property
+    def needs_attention(self) -> bool:
+        """A real gap that either never reached Actions, or did but is PX —
+        see `transfer_needs_attention`/`lock_needs_attention`. Not the same
+        test as `combined == PX`: a PX transfer next to a healthy P2 lock
+        still needs the lock row surfaced on its own if it's later blocked,
+        even though the combined tier reads P2.
+        """
+        return self.transfer_needs_attention or self.lock_needs_attention
 
 
 def _locked_transfer_source(product: ProductRow, target: CoverTarget) -> float:
@@ -276,8 +298,13 @@ def priority_for_decision(
 ) -> str:
     """The urgency tier of the rule that produced this decision.
 
-    Always P0/P1/P2 in practice — a decision only exists when its assessment
-    was viable, and PX by definition means nothing was viable to draw on.
+    Usually P0/P1/P2 — a decision only exists when its assessment was viable
+    (something rounded up to at least a case), and most of the time a source
+    that thin doesn't round up to anything. But it can: a source can clear
+    one case and still be PX (its *raw* pieces are short of a week's demand
+    — see `_classify_transfer`/`_classify_lock`). The caller (`cli.py`) uses
+    this to keep those out of Actions — see `RegionPriority.needs_attention`
+    — so this function has to answer PX honestly rather than assume it away.
     """
     entry = index.get((decision.product_id, decision_region(decision)))
     if entry is None:
@@ -286,27 +313,33 @@ def priority_for_decision(
 
 
 def attention_rows(priorities: Sequence[RegionPriority]) -> list[RegionPriority]:
-    """Region pictures with a real gap that produced no executable decision —
-    the SKUs Actions can't show because R1/R2 found nothing to draw on."""
+    """Region pictures with a real gap Actions can't show cleanly: either
+    R1/R2 found nothing to draw on, or they did but it's PX (see
+    `RegionPriority.needs_attention`) — `cli.py` keeps those decisions out of
+    Actions and relies on this list to be where they land instead."""
     return [p for p in priorities if p.needs_attention]
 
 
 def decision_tier_counts(
     decisions, index: dict[tuple[str, str], RegionPriority]
 ) -> "Counter[str]":
-    """How many Actions rows landed in each tier — always P0/P1/P2 in
-    practice (see `priority_for_decision`), for the run summary and manifest."""
+    """How many Actions rows landed in each tier. Reads P0/P1/P2 as long as
+    `decisions` already excludes PX — `cli.py` filters those out (to
+    `attention_rows`) before calling this; this function just counts
+    whatever `priority_for_decision` returns, it doesn't filter anything
+    itself."""
     return Counter(priority_for_decision(d, index) for d in decisions)
 
 
 def attention_tier_counts(priorities: Sequence[RegionPriority]) -> "Counter[str]":
-    """How many blocked sides (transfer, lock) fall in each tier — one count
-    per side, matching the rows `_write_attention`/the HTML Attention panel
-    list, so a summary count and the sheet it summarizes never disagree."""
+    """How many sides (transfer, lock) land on the Attention sheet in each
+    tier — one count per side, matching `rp.transfer_needs_attention` /
+    `rp.lock_needs_attention` (blocked, or viable-but-PX) so this always
+    agrees with the rows `_write_attention`/the HTML Attention panel list."""
     counts: Counter[str] = Counter()
     for rp in attention_rows(priorities):
-        if rp.transfer_assessment is not None and not rp.transfer_assessment.viable:
+        if rp.transfer_needs_attention:
             counts[rp.transfer_priority] += 1
-        if rp.lock_assessment is not None and not rp.lock_assessment.viable:
+        if rp.lock_needs_attention:
             counts[rp.lock_priority] += 1
     return counts

@@ -30,10 +30,13 @@ def test_write_html_without_priorities_still_renders(tmp_path, raw_rows):
     )
     html = path.read_text(encoding="utf-8")
     assert "<h1>" in html
-    assert "Nothing blocked" in html  # no priorities passed -> nothing to flag
+    assert "Nothing to flag" in html  # no priorities passed -> nothing to flag
 
 
-def test_attention_panel_lists_every_blocked_region(tmp_path, raw_rows):
+def test_attention_panel_lists_every_flagged_region(tmp_path, raw_rows):
+    """A region lands on Attention for either reason: blocked (nothing
+    viable) or viable-but-PX (see `RegionPriority.needs_attention`) — this
+    fixture's real data has both."""
     products, warehouses, decisions, priorities = _run(raw_rows, n=200)
     path = write_html(
         tmp_path / "report.html",
@@ -45,16 +48,12 @@ def test_attention_panel_lists_every_blocked_region(tmp_path, raw_rows):
         priorities=priorities,
     )
     html = path.read_text(encoding="utf-8")
-    blocked = [
-        p for p in priorities
-        if (p.transfer_assessment is not None and not p.transfer_assessment.viable)
-        or (p.lock_assessment is not None and not p.lock_assessment.viable)
-    ]
-    if blocked:
-        assert "no executable action" in html
-        assert blocked[0].sku in html
+    flagged = [p for p in priorities if p.needs_attention]
+    if flagged:
+        assert "blocked or PX" in html
+        assert flagged[0].sku in html
     else:
-        assert "Nothing blocked" in html
+        assert "Nothing to flag" in html
 
 
 def test_decision_rows_carry_a_priority_badge(tmp_path, raw_rows):

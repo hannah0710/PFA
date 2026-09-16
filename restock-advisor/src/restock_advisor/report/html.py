@@ -8,7 +8,7 @@ from jinja2 import Environment
 from markupsafe import Markup
 
 from restock_advisor.models import Decision, ProductRow
-from restock_advisor.report.labels import blocked_reason_zh
+from restock_advisor.report.labels import blocked_reason_zh, px_reason_zh
 from restock_advisor.rules.priority import (
     P0,
     P1,
@@ -162,7 +162,7 @@ _TEMPLATE = """<!doctype html>
   </div>
 
   <div class="panel">
-    <h2>Attention{% if attention %} — {{ attention|length }} gap{{ 's' if attention|length != 1 else '' }} with no executable action{% endif %}</h2>
+    <h2>Attention{% if attention %} — {{ attention|length }} gap{{ 's' if attention|length != 1 else '' }} blocked or PX{% endif %}</h2>
     {% if attention %}
     <div class="scroll"><table>
       <thead><tr>
@@ -190,7 +190,7 @@ _TEMPLATE = """<!doctype html>
       </tbody>
     </table></div>
     {% else %}
-    <p class="empty">Nothing blocked — every real gap this run produced a decision.</p>
+    <p class="empty">Nothing to flag — every real gap produced a decision, and none of them were PX.</p>
     {% endif %}
   </div>
 
@@ -302,8 +302,10 @@ class _DecisionView:
         self.to_warehouse = decision.to_warehouse
         self.description = descriptions.get(decision.product_id, "")
         self.cases = "" if decision.quantity_cases is None else f"{decision.quantity_cases:,}"
-        # PX never reaches here — see rules/priority.py — so this is only ever
-        # P0/P1/P2/"" (unmapped region).
+        # A viable decision can still be PX (see rules/priority.py) — cli.py
+        # filters those to Attention before calling `write_html`, so in the
+        # real report this is only ever P0/P1/P2/"" (unmapped region). Not
+        # guaranteed by this class itself if a caller skips that filtering.
         self.priority = priority
         #: Whether this row is visible before "Show all" is clicked — see
         #: `_DEFAULT_ACTION_TIERS`.
@@ -349,24 +351,36 @@ def _attention_views(
     rows: list[_AttentionView] = []
     for rp in attention_rows(priorities):
         description = descriptions.get(rp.product_id, "")
-        if rp.transfer_assessment is not None and not rp.transfer_assessment.viable:
+        if rp.transfer_needs_attention:
+            assessment = rp.transfer_assessment
+            reason = (
+                blocked_reason_zh(assessment.blocked_reason)
+                if not assessment.viable
+                else px_reason_zh(assessment.moving_cases)
+            )
             rows.append(
                 _AttentionView(
                     rp.sku, description, rp.region, "Transfer", rp.transfer_priority,
-                    rp.transfer_assessment.shortfall, rp.transfer_assessment.need_cases,
-                    rp.transfer_assessment.cover_days,
-                    blocked_reason_zh(rp.transfer_assessment.blocked_reason),
+                    assessment.shortfall, assessment.need_cases,
+                    assessment.cover_days,
+                    reason,
                     "R1-retail-cover",
                     rp.sales_rank,
                 )
             )
-        if rp.lock_assessment is not None and not rp.lock_assessment.viable:
+        if rp.lock_needs_attention:
+            assessment = rp.lock_assessment
+            reason = (
+                blocked_reason_zh(assessment.blocked_reason)
+                if not assessment.viable
+                else px_reason_zh(assessment.locking_cases)
+            )
             rows.append(
                 _AttentionView(
                     rp.sku, description, rp.region, "Lock", rp.lock_priority,
-                    rp.lock_assessment.gap, rp.lock_assessment.need_cases,
-                    rp.lock_assessment.cover_days,
-                    blocked_reason_zh(rp.lock_assessment.blocked_reason),
+                    assessment.gap, assessment.need_cases,
+                    assessment.cover_days,
+                    reason,
                     "R2-lock-cover",
                     rp.sales_rank,
                 )

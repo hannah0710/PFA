@@ -19,11 +19,13 @@ from restock_advisor.report.workbook import build_manifest, write_workbook
 from restock_advisor.rules import engine
 from restock_advisor.rules import lock_cover
 from restock_advisor.rules.priority import (
+    PX,
     RANK,
     assess_priorities,
     attention_tier_counts,
     decision_tier_counts,
     index_by_product_region,
+    priority_for_decision,
 )
 from restock_advisor.rules.retail_cover import blocked_summary
 from restock_advisor.wash import warehouse_names, wash_rows
@@ -114,7 +116,7 @@ def run(
     warehouses = warehouse_names(products)
 
     arrivals = _parse_arrivals(raw_arrivals)
-    decisions = engine.run(ranked, warehouses, expected_arrivals=arrivals)
+    all_decisions = engine.run(ranked, warehouses, expected_arrivals=arrivals)
     # Shortfalls with nothing locked at that warehouse can't be transferred, so
     # they're left out of the output; the count keeps a short action list from
     # reading as "little to do".
@@ -130,6 +132,17 @@ def run(
     # "more urgent than P0".
     priorities = assess_priorities(ranked, warehouses, expected_arrivals=arrivals)
     priority_index = index_by_product_region(priorities)
+
+    # A decision can be real (something rounded up to a case) and still be
+    # PX — the region's raw source is too thin to matter even fully drained.
+    # That's the same "this lever doesn't fix it" problem PX names everywhere
+    # else, so it's held out of Actions and reported on Attention instead,
+    # next to the blocked rows (see rules/priority.py, `needs_attention`).
+    decisions = [
+        d for d in all_decisions if priority_for_decision(d, priority_index) != PX
+    ]
+    px_redirected = len(all_decisions) - len(decisions)
+
     action_tiers = decision_tier_counts(decisions, priority_index)
     attention_tiers = attention_tier_counts(priorities)
 
@@ -175,35 +188,43 @@ def run(
             "the catalog ran out of sellers before the cutoff.",
             fg=typer.colors.YELLOW,
         )
-    if decisions:
-        flagged = len({d.product_id for d in decisions})
-        typer.secho(
-            f"  {len(decisions)} actions across {flagged} products"
-            f" · {sum(d.quantity or 0 for d in decisions):,.0f} pcs",
-            fg=typer.colors.CYAN,
-        )
-        for action, count in Counter(d.action for d in decisions).most_common():
-            rows_for = [d for d in decisions if d.action == action]
-            where = Counter(d.to_warehouse for d in rows_for).most_common()
+    if decisions or px_redirected:
+        if decisions:
+            flagged = len({d.product_id for d in decisions})
             typer.secho(
-                f"    {action}: {count} ("
-                + ", ".join(f"{n} {w}" for w, n in where)
-                + f") · {sum(d.quantity or 0 for d in rows_for):,.0f} pcs",
+                f"  {len(decisions)} actions across {flagged} products"
+                f" · {sum(d.quantity or 0 for d in decisions):,.0f} pcs",
                 fg=typer.colors.CYAN,
             )
-        if action_tiers:
+            for action, count in Counter(d.action for d in decisions).most_common():
+                rows_for = [d for d in decisions if d.action == action]
+                where = Counter(d.to_warehouse for d in rows_for).most_common()
+                typer.secho(
+                    f"    {action}: {count} ("
+                    + ", ".join(f"{n} {w}" for w, n in where)
+                    + f") · {sum(d.quantity or 0 for d in rows_for):,.0f} pcs",
+                    fg=typer.colors.CYAN,
+                )
+            if action_tiers:
+                typer.secho(
+                    "    priority: "
+                    + ", ".join(
+                        f"{n} {tier}"
+                        for tier, n in sorted(action_tiers.items(), key=lambda kv: RANK[kv[0]])
+                    ),
+                    fg=typer.colors.CYAN,
+                )
+            review = [d for d in decisions if d.needs_review]
+            if review:
+                typer.secho(
+                    f"    {len(review)} need a human check — see the Reason column",
+                    fg=typer.colors.YELLOW,
+                )
+        if px_redirected:
             typer.secho(
-                "    priority: "
-                + ", ".join(
-                    f"{n} {tier}"
-                    for tier, n in sorted(action_tiers.items(), key=lambda kv: RANK[kv[0]])
-                ),
-                fg=typer.colors.CYAN,
-            )
-        review = [d for d in decisions if d.needs_review]
-        if review:
-            typer.secho(
-                f"    {len(review)} need a human check — see the Reason column",
+                f"  {px_redirected} action(s) drew on at least 1 case but the "
+                "source is PX-thin (wouldn't cover a week even fully drained) — "
+                "moved to Attention instead of Actions",
                 fg=typer.colors.YELLOW,
             )
     elif engine.REGISTRY:
@@ -224,7 +245,7 @@ def run(
             )
     if attention_tiers:
         typer.secho(
-            "  attention (real gap, no lever pulled): "
+            "  attention (blocked, or PX even though something moved): "
             + ", ".join(
                 f"{n} {tier}"
                 for tier, n in sorted(attention_tiers.items(), key=lambda kv: RANK[kv[0]])
