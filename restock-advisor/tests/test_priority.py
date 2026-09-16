@@ -311,3 +311,19 @@ def test_attention_rows_filters_to_blocked_regions_only():
     all_priorities = assess_priorities([stuck, healthy], WAREHOUSES)
     flagged = attention_rows(all_priorities)
     assert {p.product_id for p in flagged} == {"stuck"}
+
+
+def test_sales_rank_numbers_by_the_order_given():
+    """`assess_priorities` doesn't re-sort — it labels each product with its
+    1-based position in the sequence it was handed, same numbering as
+    `rank.rank_by_sales`/the Top Sellers sheet, so the caller is expected to
+    have already sorted by 7-day sales."""
+    first = make_product(avg_daily=100.0, ca={"retail_saleable": 60})
+    second = make_product(avg_daily=100.0, ca={"retail_saleable": 60})
+    first.product_id, first.sku = "first", "FIRST-1"
+    second.product_id, second.sku = "second", "SECOND-1"
+
+    all_priorities = assess_priorities([first, second], WAREHOUSES)
+    ranks = {p.sku: p.sales_rank for p in all_priorities}
+    assert ranks["FIRST-1"] == 1
+    assert ranks["SECOND-1"] == 2

@@ -103,7 +103,7 @@ _TEMPLATE = """<!doctype html>
     {% if decisions %}
     <div class="scroll"><table>
       <thead><tr>
-        <th>SKU</th><th>Description</th><th>Action</th><th>Priority</th><th>From</th><th>To</th>
+        <th>SKU</th><th>Description</th><th>Action</th><th>Priority</th><th class="num">Sales Rank</th><th>From</th><th>To</th>
         <th class="num">Order Qty</th><th class="num">Cases</th><th>Against</th>
         <th class="num">Source</th><th class="num">Unfilled</th>
         <th class="num">Cover</th><th class="num">Required</th><th>Why</th>
@@ -115,6 +115,7 @@ _TEMPLATE = """<!doctype html>
           <td><span class="desc">{{ d.description }}</span></td>
           <td>{{ d.action }}</td>
           <td>{{ tier(d.priority) }}</td>
+          <td class="num">{{ fmt(d.sales_rank) }}</td>
           <td>{{ d.from_warehouse or '' }}</td>
           <td>{{ d.to_warehouse or '' }}</td>
           <td class="num"><b>{{ fmt(d.quantity) }}</b></td>
@@ -141,6 +142,7 @@ _TEMPLATE = """<!doctype html>
     <div class="scroll"><table>
       <thead><tr>
         <th>SKU</th><th>Description</th><th>Region</th><th>Type</th><th>Priority</th>
+        <th class="num">Sales Rank</th>
         <th class="num">Gap (pcs)</th><th class="num">Gap (cases)</th>
         <th class="num">Cover</th><th>Reason</th><th>Rule</th>
       </tr></thead>
@@ -152,6 +154,7 @@ _TEMPLATE = """<!doctype html>
           <td>{{ a.region }}</td>
           <td>{{ a.type }}</td>
           <td>{{ tier(a.priority) }}</td>
+          <td class="num">{{ fmt(a.sales_rank) }}</td>
           <td class="num">{{ fmt(a.gap) }}</td>
           <td class="num">{{ fmt(a.gap_cases) }}</td>
           <td class="num">{{ a.cover_days }}</td>
@@ -277,6 +280,9 @@ class _DecisionView:
         # PX never reaches here — see rules/priority.py — so this is only ever
         # P0/P1/P2/"" (unmapped region).
         self.priority = priority
+        #: 1-based rank by last-7-day sales — same numbering as the Top
+        #: Sellers panel's `#` column.
+        self.sales_rank = decision.sales_rank
         # Rule-specific; a lock or transfer rule leaves these unset.
         cover = decision.details.get("cover_days")
         required = decision.details.get("required_days")
@@ -294,12 +300,14 @@ class _AttentionView:
     rows the xlsx Attention sheet lists, one per blocked side."""
 
     def __init__(self, sku: str, description: str, region: str, kind: str, priority: str,
-                 gap: float, gap_cases: int, cover_days: float, reason: str, rule_id: str):
+                 gap: float, gap_cases: int, cover_days: float, reason: str, rule_id: str,
+                 sales_rank: Optional[int] = None):
         self.sku = sku
         self.description = description
         self.region = region
         self.type = kind
         self.priority = priority
+        self.sales_rank = sales_rank
         self.gap = gap
         self.gap_cases = gap_cases
         self.cover_days = "" if cover_days is None else f"{cover_days:,.1f}"
@@ -321,6 +329,7 @@ def _attention_views(
                     rp.transfer_assessment.cover_days,
                     blocked_reason_zh(rp.transfer_assessment.blocked_reason),
                     "R1-retail-cover",
+                    rp.sales_rank,
                 )
             )
         if rp.lock_assessment is not None and not rp.lock_assessment.viable:
@@ -331,6 +340,7 @@ def _attention_views(
                     rp.lock_assessment.cover_days,
                     blocked_reason_zh(rp.lock_assessment.blocked_reason),
                     "R2-lock-cover",
+                    rp.sales_rank,
                 )
             )
     # Most urgent first, biggest gap first within a tier — same order as Actions.

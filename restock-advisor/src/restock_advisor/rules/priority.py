@@ -92,6 +92,9 @@ class RegionPriority:
     transfer_assessment: Optional[CoverAssessment]
     lock_priority: str
     lock_assessment: Optional[LockAssessment]
+    #: 1-based rank by last-7-day sales among the products this run covered —
+    #: same numbering as `Decision.sales_rank` and the Top Sellers sheet.
+    sales_rank: Optional[int] = None
 
     @property
     def combined(self) -> str:
@@ -196,6 +199,10 @@ def assess_priorities(
     context = RuleContext(
         warehouses=list(warehouses), expected_arrivals=expected_arrivals or {}
     )
+    # Same numbering as `rules.engine.build_context` — `products` here is
+    # expected to already be in sales-rank order (the caller's `top_n` /
+    # `rank_by_sales` result), so this is a relabelling, not a re-sort.
+    ranks = {p.product_id: i for i, p in enumerate(products, start=1)}
     targets_by_warehouse = {t.warehouse: t for t in retail_rule.targets}
     regions_by_name = {r.name: r for r in lock_rule.regions}
 
@@ -245,6 +252,7 @@ def assess_priorities(
                     transfer_assessment=transfer_assessment,
                     lock_priority=lock_priority,
                     lock_assessment=lock_assessment,
+                    sales_rank=ranks.get(product.product_id),
                 )
             )
     return results

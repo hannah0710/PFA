@@ -142,6 +142,7 @@ def _write_actions(
         # didn't (see rules/priority.py). So this column only ever reads
         # P0/P1/P2; PX gaps live on the Attention sheet instead.
         ("Priority", "_priority", None, 9),
+        ("Sales Rank", "sales_rank", _INT, 11),
         ("From WH", "from_warehouse", None, 13),
         ("To WH", "to_warehouse", None, 13),
         ("Order Qty", "quantity", _INT, 11),
@@ -229,6 +230,7 @@ def _write_attention(
         ("Region", "region", None, 8),
         ("Type", "type", None, 10),
         ("Priority", "priority", None, 9),
+        ("Sales Rank", "sales_rank", _INT, 11),
         ("Gap (pcs)", "gap", _INT, 11),
         ("Gap (cases)", "gap_cases", _INT, 12),
         ("Cover Days", "cover_days", _DEC, 11),
@@ -249,6 +251,7 @@ def _write_attention(
                     "region": rp.region,
                     "type": "Transfer",
                     "priority": rp.transfer_priority,
+                    "sales_rank": rp.sales_rank,
                     "gap": rp.transfer_assessment.shortfall,
                     "gap_cases": rp.transfer_assessment.need_cases,
                     "cover_days": rp.transfer_assessment.cover_days,
@@ -264,6 +267,7 @@ def _write_attention(
                     "region": rp.region,
                     "type": "Lock",
                     "priority": rp.lock_priority,
+                    "sales_rank": rp.sales_rank,
                     "gap": rp.lock_assessment.gap,
                     "gap_cases": rp.lock_assessment.need_cases,
                     "cover_days": rp.lock_assessment.cover_days,

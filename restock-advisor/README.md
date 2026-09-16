@@ -355,6 +355,19 @@ fast SKU than a slow one).
   `decision_tier_counts()` / `attention_tier_counts()` so the summary number
   and the sheet it summarizes can't drift apart.
 
+**Sales Rank.** Both the Actions and Attention sheets (and their HTML
+equivalents) also carry a `Sales Rank` column: the product's 1-based rank by
+last-7-day sales among everything this run covered (best seller = 1), same
+numbering as the `Rank` column on the Top Sellers sheet. `Priority` says how
+urgent the gap is; `Sales Rank` says how much volume is behind it — a P1 on
+your #3 seller and a P1 on your #180th are the same urgency tier but not the
+same stakes, and only one of those columns tells you which is which. It's
+set once, in `rules/engine.run()` (for decisions) and
+`rules/priority.assess_priorities()` (for `RegionPriority`), from the same
+ranking `top_n`/`rank_by_sales` produced — no rule computes it itself, and it
+relies on the caller having already sorted `products` by sales before either
+function runs (true of every CLI path).
+
 A product with no gap on either side, or no sales in the last 7 days,
 contributes no `RegionPriority` row at all — not even a blank-priority one.
 

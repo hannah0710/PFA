@@ -64,6 +64,17 @@ def test_engine_with_no_rules_produces_nothing(raw_rows):
     assert engine.run(products, warehouse_names(products), rules=[]) == []
 
 
+def test_decisions_carry_the_products_sales_rank(raw_rows):
+    """Every decision is stamped with its product's 1-based sales rank (best
+    seller = 1) from the same ordering `top_n`/the Top Sellers sheet use — a
+    rule doesn't have to compute this itself (see rules/engine.py)."""
+    products = rank_by_sales(wash_rows(raw_rows))
+    ranks = {p.product_id: i for i, p in enumerate(products, start=1)}
+    decisions = engine.run(products, warehouse_names(products))
+    assert decisions  # this fixture has real gaps
+    assert all(d.sales_rank == ranks[d.product_id] for d in decisions)
+
+
 def test_workbook_totals_match_their_warehouse_columns(tmp_path, raw_rows):
     """Catches a dropped or double-counted warehouse in the output layer."""
     products = top_n(wash_rows(raw_rows), 200)
