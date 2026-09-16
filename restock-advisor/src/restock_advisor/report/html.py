@@ -10,12 +10,20 @@ from markupsafe import Markup
 from restock_advisor.models import Decision, ProductRow
 from restock_advisor.report.labels import blocked_reason_zh
 from restock_advisor.rules.priority import (
+    P0,
+    P1,
     RANK,
     RegionPriority,
     attention_rows,
     index_by_product_region,
     priority_for_decision,
 )
+
+#: Tiers shown on the Recommended actions panel by default — P2 (and the rare
+#: PX that still reaches this sheet; see rules/priority.py) are worth doing
+#: but not urgent, and a long tail of them drowns out the P0/P1 rows someone
+#: actually needs to act on today. "Show all" reveals the rest in place.
+_DEFAULT_ACTION_TIERS = {P0, P1}
 from restock_advisor.wash import thumbnail_url
 
 _TEMPLATE = """<!doctype html>
@@ -81,6 +89,14 @@ _TEMPLATE = """<!doctype html>
   .tier-P1 { background: var(--warn); color: #1a1a1a; }
   .tier-P2 { background: transparent; color: var(--muted); border: 1px solid var(--line); }
   .tier-PX { background: #7c3aed; color: #fff; }
+  .panel h2.with-toggle { display: flex; align-items: center; justify-content: space-between;
+                           gap: 12px; }
+  .btn-toggle { flex: none; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+                padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line);
+                background: var(--panel); color: var(--accent); white-space: nowrap; }
+  .btn-toggle:hover { border-color: var(--accent); }
+  tr.is-extra { display: none; }
+  .panel.show-all tr.is-extra { display: table-row; }
 </style>
 </head>
 <body>
@@ -99,7 +115,16 @@ _TEMPLATE = """<!doctype html>
   </div>
 
   <div class="panel">
-    <h2>Recommended actions{% if decisions %} — {{ decisions|length }} across {{ action_products }} products{% endif %}</h2>
+    <h2{% if decisions %} class="with-toggle"{% endif %}>
+      <span>Recommended actions{% if decisions %} — {{ decisions|length }} across {{ action_products }} products{% if hidden_action_count %} · showing {{ shown_action_count }} P0/P1{% endif %}{% endif %}</span>
+      {% if hidden_action_count %}
+      <button type="button" class="btn-toggle"
+              data-show-all="Show all ({{ decisions|length }})"
+              data-filtered="Show P0/P1 only ({{ shown_action_count }})"
+              onclick="var p=this.closest('.panel'); var all=p.classList.toggle('show-all');
+                       this.textContent = all ? this.dataset.filtered : this.dataset.showAll;">Show all ({{ decisions|length }})</button>
+      {% endif %}
+    </h2>
     {% if decisions %}
     <div class="scroll"><table>
       <thead><tr>
@@ -110,7 +135,7 @@ _TEMPLATE = """<!doctype html>
       </tr></thead>
       <tbody>
       {% for d in decisions %}
-        <tr>
+        <tr{% if not d.is_default_shown %} class="is-extra"{% endif %}>
           <td class="sku">{{ d.sku }}</td>
           <td><span class="desc">{{ d.description }}</span></td>
           <td>{{ d.action }}</td>
@@ -280,6 +305,9 @@ class _DecisionView:
         # PX never reaches here — see rules/priority.py — so this is only ever
         # P0/P1/P2/"" (unmapped region).
         self.priority = priority
+        #: Whether this row is visible before "Show all" is clicked — see
+        #: `_DEFAULT_ACTION_TIERS`.
+        self.is_default_shown = priority in _DEFAULT_ACTION_TIERS
         #: 1-based rank by last-7-day sales — same numbering as the Top
         #: Sellers panel's `#` column.
         self.sales_rank = decision.sales_rank
@@ -415,6 +443,7 @@ def write_html(
         )
     ]
     attention_views = _attention_views(priorities, descriptions)
+    shown_action_count = sum(1 for d in decision_views if d.is_default_shown)
     html = template.render(
         generated=datetime.now().strftime("%Y-%m-%d %H:%M"),
         source=source,
@@ -422,6 +451,8 @@ def write_html(
         decisions=decision_views,
         attention=attention_views,
         action_products=len(by_product),
+        shown_action_count=shown_action_count,
+        hidden_action_count=len(decision_views) - shown_action_count,
         active=active,
         total_available=total_available,
         low_cover=sum(1 for v in views if v.low_cover),

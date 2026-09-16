@@ -355,6 +355,15 @@ fast SKU than a slow one).
   `decision_tier_counts()` / `attention_tier_counts()` so the summary number
   and the sheet it summarizes can't drift apart.
 
+**HTML "Recommended actions" defaults to P0/P1.** With a couple hundred
+decisions a day, most of them P2, the ones someone should act on today get
+buried. The panel opens showing only P0/P1 rows, with a "Show all (N)" button
+that reveals the rest (P2, and the rare PX that still produced a decision) in
+place — nothing is dropped or re-fetched, the other rows are already in the
+page, just marked `is-extra` and hidden by CSS until the button is clicked.
+The xlsx Actions sheet is unaffected — it already has its own auto-filter on
+the `Priority` column for the same job in Excel.
+
 **Sales Rank.** Both the Actions and Attention sheets (and their HTML
 equivalents) also carry a `Sales Rank` column: the product's 1-based rank by
 last-7-day sales among everything this run covered (best seller = 1), same
