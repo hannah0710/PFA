@@ -1,0 +1,10 @@
+#!/bin/sh
+# Run the CLI without depending on the editable install (same reason as
+# ../restock-advisor/restock: uv's editable .pth files get the macOS hidden
+# flag here and CPython skips them, while PYTHONPATH is always honoured).
+#
+# Usage: ./pricewatch run
+set -e
+DIR=$(cd "$(dirname "$0")" && pwd)
+PYTHONPATH="$DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
+  exec "$DIR/.venv/bin/python" -m price_watch.cli "$@"
