@@ -45,6 +45,12 @@ class WarehouseStock(BaseModel):
 
     is_soldout: bool = False
 
+    #: How far below zero the API's `quantityWholesaleExpected` was, when it
+    #: was negative — more locked against expected stock (e-commerce and
+    #: wholesale customers together) than is actually inbound. Washed to 0 in
+    #: `wholesale_expected`; kept here so the run can flag it for a person.
+    wholesale_expected_overlocked: float = 0
+
     @property
     def locked_local_incl_pending(self) -> float:
         return self.wholesale_locked_local + self.wholesale_locked_local_pending
@@ -75,6 +81,25 @@ class WarehouseStock(BaseModel):
         )
 
 
+class Velocity(BaseModel):
+    """How fast a product is selling *now*, and which rate demand rests on.
+
+    Computed once per run by `velocity.apply` — whether the latest day was
+    recorded, and the store-wide rhythm factors, depend on every product.
+    """
+
+    #: "normal" | "delisted" | "slowing" | "surging" — see velocity.py.
+    status: str = "normal"
+    #: Which rate `demand_daily` is: "avg7" | "recent" | "last_day" | "none".
+    basis: str = "avg7"
+    demand_daily: float = 0.0
+    #: The latest day and the recent daily rate, raw and store-normalized.
+    last_day: float = 0.0
+    recent: float = 0.0
+    last_day_norm: float = 0.0
+    recent_norm: float = 0.0
+
+
 class ProductRow(BaseModel):
     """One product, with its per-warehouse stock and sales velocity."""
 
@@ -91,6 +116,14 @@ class ProductRow(BaseModel):
     case_weight: float = 0
     case_volume: float = 0
     upc: str = ""
+    #: The product master row behind this retail product — joins to
+    #: biz.pfa.com/product/manage, where `origin`/`brand` come from.
+    wholesale_product_id: str = ""
+    #: From the product master (see `products.attach`); "" until attached.
+    origin: str = ""
+    brand: str = ""
+    #: Unit price per piece from the product master; 0 until attached.
+    unit_price: float = 0
 
     qty_wait_confirm: float = 0
 
@@ -107,6 +140,10 @@ class ProductRow(BaseModel):
 
     warehouses: dict[str, WarehouseStock] = Field(default_factory=dict)
     soldout_warehouses: set[str] = Field(default_factory=set)
+
+    #: Set by `velocity.apply`; None means "not assessed", and demand falls
+    #: back to the 7-day average.
+    velocity: Optional[Velocity] = None
 
     #: True when this SKU appears on more than one row of the same pull. The
     #: report can carry a SKU twice with different case specs, so neither row
@@ -142,6 +179,17 @@ class ProductRow(BaseModel):
     def total_incoming(self) -> float:
         """Stock on its way in: retail receipts plus inbound transfers."""
         return self._sum("retail_wait_receive") + self._sum("transfer_wait_receive")
+
+    @property
+    def demand_daily(self) -> float:
+        """The daily rate every rule sizes demand against.
+
+        The 7-day average unless `velocity.apply` found the product delisted,
+        slowing or surging — see velocity.py.
+        """
+        if self.velocity is None:
+            return self.avg_daily_7d
+        return self.velocity.demand_daily
 
     @property
     def days_cover_7d(self) -> Optional[float]:
@@ -190,9 +238,22 @@ class Decision(BaseModel):
     #: the engine (e.g. a test building a `Decision` directly).
     sales_rank: Optional[int] = None
 
+    #: Urgency tier the rule assigned itself (P0/P1/P2), for rules whose
+    #: urgency isn't the R1/R2 cover-days picture — release, cross-region.
+    #: None means "look it up from the region's `RegionPriority`".
+    priority: Optional[str] = None
+
     #: True when the recommendation rests on something a person should check
     #: before acting — `reason` says what.
     needs_review: bool = False
+
+    #: True when this locks an incoming shipment that lands *after* current
+    #: cover runs out — the lock is still raised, but e-commerce will be out of
+    #: stock in between, so the live-stream listing needs adjusting.
+    listing_risk: bool = False
+    #: Delivery date (YYYY-MM-DD) of the earliest late shipment behind a
+    #: `listing_risk` lock. None otherwise.
+    arrival_date: Optional[str] = None
 
     #: The numbers behind `reason`, in machine-readable form, so the report can
     #: put them in their own columns. Keys are rule-specific and optional —

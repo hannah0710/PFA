@@ -20,6 +20,10 @@ class RuleContext(BaseModel):
     #: them up. Absent keys mean "not fetched", which a rule must treat as
     #: unknown rather than as "no shipments".
     expected_arrivals: dict[str, list] = {}
+    #: Unconfirmed wholesale order quantity (DC Temu excluded) per
+    #: `f"{product_id}|{region}"`, when a run looked it up. None means "not
+    #: looked up" — release rule 2a can't be checked and doesn't fire.
+    uncommitted_wholesale: Optional[dict[str, float]] = None
 
 
 @runtime_checkable

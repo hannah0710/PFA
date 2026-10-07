@@ -103,3 +103,51 @@ def test_only_p2_and_below_are_hidden_behind_show_all(tmp_path, raw_rows):
         assert f"Show all ({len(decisions)})" in html
     else:
         assert "btn-toggle" not in html
+
+
+def test_late_locks_get_a_listing_panel_and_column(tmp_path, raw_rows):
+    from restock_advisor.models import Decision
+    from restock_advisor.rules.lock_cover import listing_alerts
+
+    products, _, _, _ = _run(raw_rows)
+    late = Decision(
+        sku=products[0].sku,
+        product_id=products[0].product_id,
+        action="LOCK_STOCK",
+        quantity=480,
+        quantity_cases=20,
+        from_warehouse="CA",
+        to_warehouse="CA",
+        source_pool="expected-late",
+        listing_risk=True,
+        arrival_date="2026-11-15",
+        sales_rank=1,
+        details={"cover_days": 17.1, "arrival_days": 40, "stockout_gap_days": 22.9},
+    )
+    path = write_html(
+        tmp_path / "report.html",
+        products,
+        [late],
+        source="test",
+        total_available=len(products),
+        active=active_count(products),
+        listing=listing_alerts([late]),
+    )
+    html = path.read_text(encoding="utf-8")
+    assert "1 product will run out before late stock lands" in html
+    # Once in the Actions row, once in the Listing panel's own wording.
+    assert "期货 11-15 到货，预计 10-23 起断货约 23 天，请调整直播间 listing" in html
+    assert "预计 10-23 起断货约 23 天，期货 11-15 到货，请调整直播间 listing" in html
+
+
+def test_no_listing_panel_rows_without_late_locks(tmp_path, raw_rows):
+    products, warehouses, decisions, _ = _run(raw_rows)
+    path = write_html(
+        tmp_path / "report.html",
+        products,
+        decisions,
+        source="test",
+        total_available=len(products),
+        active=active_count(products),
+    )
+    assert "no listing to adjust" in path.read_text(encoding="utf-8")

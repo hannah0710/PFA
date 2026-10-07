@@ -117,8 +117,13 @@ def test_duplicate_sku_is_flagged_not_dropped(raw_rows):
 
 def test_unmapped_fields_are_preserved(raw_row_by_sku):
     product = wash_row(raw_row_by_sku["RE89212-A"])
-    assert "wholesaleProductId" in product.raw
+    assert "corpId" in product.raw
     assert "sums" not in product.raw
+
+
+def test_wholesale_product_id_is_kept_for_the_master_join(raw_row_by_sku):
+    row = raw_row_by_sku["RE89212-A"]
+    assert wash_row(row).wholesale_product_id == row["wholesaleProductId"]
 
 
 def test_thumbnail_url_rewrites_the_size_suffix():
@@ -127,3 +132,17 @@ def test_thumbnail_url_rewrites_the_size_suffix():
         == "https://res.pfa.com/images/stores/703/66/4718312317220578356.webp!200x200"
     )
     assert thumbnail_url("") is None
+
+
+def test_negative_expected_is_washed_to_zero_and_remembered():
+    """60118-A at CA: -312 unlocked expected against 552 locked."""
+    from restock_advisor.wash import wash_warehouse
+
+    stock = wash_warehouse(
+        {"warehouseName": "CA", "quantityWholesaleExpected": -312,
+         "quantityWholesaleLockedExpected": 552, "quantityWholesaleAvaialble": 144},
+        set(),
+    )
+    assert stock.wholesale_expected == 0
+    assert stock.wholesale_expected_overlocked == 312
+    assert stock.wholesale_locked_expected == 552

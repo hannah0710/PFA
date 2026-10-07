@@ -27,6 +27,7 @@ Then install the browser Playwright drives, if Chrome isn't already present:
 ./restock run --top 50 --all  # cap the report at 50, but still fetch everyone for an accurate total-available count
 ./restock run --replay out/2026-09-13/raw   # re-wash a saved pull, no login
 ./restock dump-schema         # one raw API row, for checking the field mapping
+./restock dump-products       # product master sample + how well origin joins onto the report
 ```
 
 `--top` is the only cap in the pipeline — omit it and the run covers the whole
@@ -47,9 +48,9 @@ Each run writes `out/<date>/`:
 
 | File | What it is |
 |---|---|
-| `decisions.xlsx` | **Actions** (one row per recommended action), **Top Sellers** (the washed data, one column per warehouse per metric), **Run Info** (the manifest) |
+| `decisions.xlsx` | **Actions** (one row per recommended action), **Attention**, **Listing 调整** (locks on late shipments — adjust the live-stream listing), **提示** (add a production order / suspected delisted), **Top Sellers** (the washed data, one column per warehouse per metric), **Run Info** (the manifest) |
 | `report.html` | Review page with thumbnails; opens automatically |
-| `raw/rows.json`, `raw/model.json` | The untouched API responses — replayable, and an audit trail |
+| `raw/rows.json`, `raw/model.json`, `raw/arrivals.json`, `raw/products.json` | The untouched API responses — replayable, and an audit trail. `products.json` is the product master (origin); replays of runs from before it existed skip cross-region transfers |
 
 ## Why an attended login
 
@@ -117,6 +118,89 @@ this worth guarding: a spot-check on one column would miss it. Every total in
 
 Warehouse names are discovered from the data, never hardcoded. Today they are
 `NJ(Ethel)`, `NJ(Heller)`, `CA`, `CAD`.
+
+## Scope: jewelry is excluded
+
+Products in the `Jewelry` category (饰品; SKUs all start `WA`) are dropped right
+after washing — before ranking, velocity and every rule — so they never appear
+in any sheet and don't count toward `--top N` (`fetch_top` keeps paging until it
+has N non-jewelry products). Run Info records how many were dropped.
+
+## Same product, two SKUs
+
+`same_product.GROUPS` lists interchangeable SKUs — today only `RE89212-A` +
+`89212-A` (an order for either ships from either's stock). Before velocity and
+ranking, each group is merged into one row: sales and every warehouse's stock
+summed, case packs required to match. The rules run on that row; afterwards
+`split_decisions` hands each decision back to the member SKUs holding that
+pool at that warehouse (largest first, whole cases), each keeping the merged
+row's tier. Arrival lookups go out per member and are pooled under the merged
+row. Add a tuple to `GROUPS` for a new pair.
+
+## Bundles and flavour families (`units.py`)
+
+Rules size stock in the units it physically moves in; reports keep the
+report's own numbers.
+
+- **Bundles** (`…-4-COLOR_MIXING`, `…-6COLOR_MIX`): one report piece is a bundle
+  of N singles (N read from the SKU). All quantities are × N before the rules
+  run, so transfers, locks and releases come out in singles.
+- **Flavour families** (`60396-SWEET_GUAVA`, `60396-BLACK_PLUM`, …): SKUs sharing
+  one wholesale product id (k of them = k flavours). E-commerce stock is per
+  flavour; wholesale and lock pools are the base product's, a case holding
+  every flavour equally. Each flavour is sized as "the family through this
+  flavour" — its demand and e-commerce stock × k, shared pools once — so its
+  gap is k × the flavour's own gap. Per region and action the family keeps
+  the flavour needing most (releases: the least, and only if every flavour
+  can spare it), labelled `60396（4 口味，按 VIOLET_ORCHID 计）`. Without this
+  the shared pool was counted once per flavour.
+
+## Negative expected stock
+
+The API sometimes reports `quantityWholesaleExpected` below zero — more locked
+against expected stock than is inbound (5 warehouse entries on 2026-10-07,
+e.g. 60118-A at CA: -312 against 552 locked; likely a shipment that landed
+without its locks moving to on-hand). It's washed to 0, so it can't drag
+"wholesale saleable + expected" negative and fake a wholesale stock-out, and
+each case lands on the 提示 sheet as 数据异常 for someone to check.
+
+## Selling rate — `demand_daily`
+
+Every rule sizes demand against `ProductRow.demand_daily`, set by
+`velocity.apply()` once per run. The 7-day average lags a change — a product
+pulled from the live-stream keeps a healthy average for a week while selling
+nothing — so the report's last-1-day (`s1`) and last-2-days (`s2`, cumulative)
+sales decide whether it still applies.
+
+**Was the latest day recorded?** Judged once per pull: if every product has
+`s1 == s2`, or every product has `s1 == 0`, it wasn't — `s2` is then read as the
+latest day. Seen on 09-21, 09-28, 10-05 (Mondays; the weekend lands in one
+figure) and 09-20 (every `s1` read 0).
+
+**Store-wide rhythm.** Recent days run hotter than the 7-day average across the
+whole store — ~1.7x on a normal weekday, ~2.5x on an unrecorded Monday — so a
+product's recent rate is divided by the same ratio taken over every product
+before it's compared to its own average. Without this, 55–139 products a day
+read as surging.
+
+| Status | Test (normalized rates) | `demand_daily` |
+|---|---|---|
+| 疑似下架 delisted | latest day ≤ 10% of avg7 — and the day before too, when the latest day was recorded | 0 — no R1/R2/R4; R3 hint only |
+| 动销变慢 slowing | recent ≤ 50% of avg7 | recent rate |
+| 新品/放量 surging | recent ≥ 2× avg7 | latest day, never below avg7 |
+| 正常 normal | otherwise, or under five cases sold in 7 days | avg7 |
+
+A product skipped on one day's stream isn't delisted — two quiet days are
+needed. Products under five cases a week aren't classified at all: they sell
+in lumps, and whether a single case lands in the last two days would flip them
+between surging and delisted (50000-A did exactly that). On the saved pulls (jewelry excluded, five-case bar) this flags a
+handful a day — roughly 1–5 delisted, 6–18 slowing, 3–8 surging.
+
+**Unrefreshed sales.** A pull taken before the report refreshes carries the
+previous day's sales (2026-10-07 at 08:46: 365 of 384 products identical to
+10-06). Each run compares its 1/2/7/30-day sales with the latest earlier run
+folder; when 90%+ match, the console and Run Info warn to re-run later. Status and basis show on Actions, Top Sellers
+(销售状态 / 需求依据) and the console summary.
 
 ## Decision rules
 
@@ -235,15 +319,36 @@ unapproved lock can't be actioned, but the stock behind it is still spoken for.
 committed last until the expected stock lands?
 
 ```
-qualifying = shipments at that warehouse arriving within cover_days
-if any qualifying:  lock expected first, then on-hand for the remainder
-else:               lock on-hand
+lockable(shipment) = quantityExpected − quantityLock        (never below 0)
+per warehouse, capped at the report's wholesale_expected, earliest shipment first
+
+in time = lockable shipments arriving within cover_days (or with no usable ETA)
+late    = lockable shipments arriving after cover_days
+
+lock order:  expected (in time)  →  on-hand  →  expected (late, listing alert)
 ```
 
 The point is to leave saleable stock with the wholesale team whenever an incoming
 shipment can carry the lock instead. Same case rounding as R1, and same
 no-minimum-floor rule: any amount that rounds up to at least one whole case is
 raised.
+
+**Already-locked expected stock is never locked twice.** A shipment's
+`quantityExpected` is its full size; whatever is already locked against it is in
+`quantityLock`. On 2026-10-06, `24053-A` at Ethel had a 10-16 shipment of 3,360
+fully locked, and the rule used to count it as lockable all over again. Only the
+remainder counts now, and the warehouse total can't exceed the report's own
+unlocked "Wholesale Expected Qty".
+
+**Late expected stock is a last resort, with a listing alert.** A shipment that
+lands after current cover runs out is still worth locking once on-hand stock
+is exhausted, but e-commerce will be out of stock in between. Those rows carry
+`listing_risk`: the Actions sheet/panel's **直播提示** column gives the stockout
+window (`期货 11-15 到货，预计 11-03 起断货约 12 天，请调整直播间 listing`), and
+a separate **Listing 调整** sheet/panel rolls them up to one row per SKU ×
+region for the live-stream team. That roll-up includes PX decisions held out
+of Actions, since the stockout applies to them too. The ERP operation is
+unchanged (`期货锁定`); only the hint column marks it as late.
 
 #### Where arrival dates come from
 
@@ -262,6 +367,9 @@ Two traps, both found against live data:
   overdue shipment reads as arriving now.
 - **`totalQty` is 0 on every row** despite the portal's own grid template using
   it. The quantity is `quantityExpected`.
+- **`quantityExpected` includes what's already locked.** The locked part is
+  `quantityLock`, and can exceed `quantityExpected` (seen on `87118-A` at
+  Ethel). The lockable remainder is the difference, floored at 0.
 
 Only the products short of cover at a warehouse holding expected stock are looked
 up — ~51 calls on a typical run, made on the same login as the main pull and saved
@@ -404,6 +512,78 @@ function runs (true of every CLI path).
 
 A product with no gap on either side, or no sales in the last 7 days,
 contributes no `RegionPriority` row at all — not even a blank-priority one.
+
+### R3 — release locked stock (锁定库存释放)
+
+Per region, against `demand_daily` × the region's share. SKUs starting `OL`
+are e-commerce-only and never released.
+
+```
+locked      = approved locks: local + transfer + expected
+e-com stock = retail saleable + locked
+releasable  = locked − what R1 moves into retail − what R4 ships out
+```
+
+- **2a — wholesale out, customers waiting:** region's wholesale saleable +
+  expected is under one case, e-com stock covers > 45 days, *and* the SKU has
+  unconfirmed wholesale orders (DC Temu, customer code 026691, excluded) whose
+  fulfilment warehouse is in that region → release min(everything above 45
+  days, those orders rounded up to whole cases) (P1), plus a 增加生产单 hint.
+  The orders come from the sale-stock page's order list
+  (`/Orders/OrderLockPaged`, status 10 "Wait Auditing", queried per company +
+  warehouse: Ethel/Heller → NJ, Vernon 2640 → CA; Onderdonk ignored), only for
+  SKUs where 2a could fire, saved to `raw/orders.json`. DC Temu's customer id
+  is looked up by code (`/Customers/CustomerSelectorPaged`). An order also
+  has to be live and priced like wholesale: expected ship date no more than
+  14 days past (60 of 83 unconfirmed orders on 10-07 were 60+ days late), and
+  this SKU's line — after line and percentage order discounts, from
+  `/Orders/OrderDetails` — at least 90% of the product's unit price
+  (product master `price`). The console prints how many orders each check
+  dropped. A run without
+  that file (older replays, a failed lookup) skips 2a and says so.
+  `./restock dump-orders` checks the order sums against the page's
+  uncommitted numbers.
+- **2b — overhang:** locks cover > 180 days at the region's share of
+  max(30-day average, 7-day average, last-2-days average) → release
+  everything above 120 days (P2). The fastest of the three sizes it, so a
+  product picking up again isn't released on a slow month and a quiet
+  weekend never triggers it. Not gated on the velocity status. Released expected locks first, then transfer,
+  then on-hand, so the stock e-commerce sells from stays put.
+- **Delisted:** no release — a 提示 row, "疑似下架，已锁定 N 件，建议释放 N 件",
+  for a person to confirm.
+
+Both firing → the larger release wins. NJ releases Ethel before Heller; 2a
+releases on-hand first (customers are waiting), 2b expected first. Whole
+cases, rounded down. R2 and R3
+rarely both act on one region in a run (2a needs wholesale empty; 2b needs
+> 180 days of locks at the 30-day rate, where R2 targets 60).
+
+### R4 — cross-region transfer (美东调美西 / 美西调美东)
+
+Top 200 sellers only. Which way a product may move is decided by its origin,
+from the product master (`/Products/ProductPaged` → `originName`, joined on the
+report's `wholesaleProductId`; `products.py`):
+
+| Lane | Origin | Dest short of | Source keeps | Fill dest to |
+|---|---|---|---|---|
+| 美东调美西 | India, Turkey | 30 days | 120 days | 90 days |
+| 美西调美东 | China | 30 days | 60 days | 60 days |
+
+```
+dest e-com    = R2 coverage at the destination
+dest lockable = wholesale saleable + unlocked expected landing within 30 days
+source stock  = R2 coverage at the source + wholesale saleable
+move          = min(fill × dest demand − dest e-com, source stock − keep × source demand)
+```
+
+Fires only when dest e-com < 30 days and dest lockable < one case. Ships the
+source's approved local locks first, then wholesale saleable (Ethel before
+Heller), net of what R1 moves and R2 locks there. P0 under 14 days at the
+destination, else P1. The destination's Attention row notes
+"已建议美东调美西 N 箱".
+
+**R4 before R3.** A region running out comes before handing surplus back to
+wholesale, so R3 nets R4's outflow rather than the reverse.
 
 ## Tests
 

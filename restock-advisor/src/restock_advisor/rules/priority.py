@@ -230,7 +230,7 @@ def assess_priorities(
 
     results: list[RegionPriority] = []
     for product in products:
-        if not product.avg_daily_7d:
+        if not product.demand_daily:
             continue
 
         transfer_by_region: dict[str, tuple[CoverAssessment, CoverTarget]] = {}
@@ -253,14 +253,14 @@ def assess_priorities(
 
             if transfer_entry is not None:
                 transfer_assessment, target = transfer_entry
-                transfer_daily_demand = target.demand_share * product.avg_daily_7d
+                transfer_daily_demand = target.demand_share * product.demand_daily
                 transfer_priority = _classify_transfer(
                     transfer_assessment, product, target, transfer_daily_demand
                 )
             else:
                 transfer_assessment, transfer_priority = None, NONE
 
-            lock_daily_demand = region.demand_share * product.avg_daily_7d
+            lock_daily_demand = region.demand_share * product.demand_daily
             lock_priority = _classify_lock(
                 lock_assessment, product, region, context.warehouses, lock_daily_demand
             )
@@ -306,6 +306,8 @@ def priority_for_decision(
     this to keep those out of Actions — see `RegionPriority.needs_attention`
     — so this function has to answer PX honestly rather than assume it away.
     """
+    if decision.priority is not None:
+        return decision.priority
     entry = index.get((decision.product_id, decision_region(decision)))
     if entry is None:
         return NONE
