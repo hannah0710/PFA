@@ -9,7 +9,20 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from restock_advisor.models import Decision, ProductRow
-from restock_advisor.report.labels import blocked_reason_zh, chinese_action, px_reason_zh
+from restock_advisor.report.labels import (
+    basis_zh,
+    blocked_reason_zh,
+    chinese_action,
+    cross_region_notes_zh,
+    hint_text_zh,
+    hint_type_zh,
+    status_zh,
+    listing_alert_text_zh,
+    listing_alert_zh,
+    px_reason_zh,
+)
+from restock_advisor.rules.lock_cover import ListingAlert
+from restock_advisor.rules.release import ReleaseHint
 from restock_advisor.rules.priority import (
     RANK,
     RegionPriority,
@@ -72,6 +85,9 @@ _LEAD_COLUMNS: list[tuple[str, str, Optional[str]]] = [
     ("Avg/day 30d", "avg_daily_30d", _DEC),
     ("Retail Saleable (all WH)", "total_retail_saleable", _INT),
     ("Days Cover 7d", "days_cover_7d", _DEC),
+    ("销售状态", "_status", None),
+    ("需求日均", "demand_daily", _DEC),
+    ("需求依据", "_basis", None),
     ("Est. Stockout", "stockout_date_7d", None),
     ("Incoming", "total_incoming", _INT),
     ("Locked (all WH)", "total_locked", _INT),
@@ -94,6 +110,10 @@ def _lead_value(product: ProductRow, attr: str, rank: int):
         return ", ".join(sorted(product.soldout_warehouses))
     if attr == "_duplicate":
         return "yes" if product.duplicate_sku else ""
+    if attr == "_status":
+        return status_zh(product)
+    if attr == "_basis":
+        return basis_zh(product)
     return getattr(product, attr)
 
 
@@ -104,12 +124,19 @@ def write_workbook(
     decisions: Sequence[Decision],
     manifest: dict,
     priorities: Sequence[RegionPriority] = (),
+    listing: Sequence[ListingAlert] = (),
+    hints: Sequence[ReleaseHint] = (),
 ) -> Path:
     workbook = Workbook()
     index = index_by_product_region(priorities)
 
     _write_actions(workbook.active, decisions, products, index)
-    _write_attention(workbook.create_sheet("Attention"), priorities, products)
+    _write_attention(
+        workbook.create_sheet("Attention"), priorities, products,
+        cross_region_notes_zh(decisions),
+    )
+    _write_listing(workbook.create_sheet("Listing 调整"), listing, products)
+    _write_hints(workbook.create_sheet("提示"), hints, products)
     _write_products(workbook.create_sheet("Top Sellers"), products, warehouses)
     _write_manifest(workbook.create_sheet("Run Info"), manifest)
 
@@ -126,6 +153,7 @@ def _write_actions(
 ) -> None:
     sheet.title = "Actions"
     descriptions = {p.product_id: p.name for p in products}
+    by_id = {p.product_id: p for p in products}
     case_packs = {p.product_id: p.case_pack for p in products}
 
     # `details` keys are rule-specific and optional, so a rule that doesn't
@@ -145,6 +173,8 @@ def _write_actions(
         # will see PX here too.
         ("Priority", "_priority", None, 9),
         ("Sales Rank", "sales_rank", _INT, 11),
+        ("销售状态", "_status", None, 11),
+        ("需求依据", "_basis", None, 11),
         ("From WH", "from_warehouse", None, 13),
         ("To WH", "to_warehouse", None, 13),
         ("Order Qty", "quantity", _INT, 11),
@@ -157,6 +187,9 @@ def _write_actions(
         ("Cover Days", "detail:cover_days", _DEC, 11),
         ("Required Days", "detail:required_days", _DEC, 13),
         ("Check", "_review", None, 8),
+        # For the live-stream team: set only when the lock leans on a shipment
+        # that lands after cover runs out (see rules/lock_cover.py).
+        ("直播提示", "_listing", None, 44),
         ("Reason", "reason", None, 70),
         ("Rule", "rule_id", None, 17),
     ]
@@ -191,6 +224,12 @@ def _write_actions(
                 value = priority_for_decision(decision, priority_index)
             elif attr == "_review":
                 value = "yes" if decision.needs_review else ""
+            elif attr == "_listing":
+                value = listing_alert_zh(decision)
+            elif attr in ("_status", "_basis"):
+                product = by_id.get(decision.product_id)
+                fn = status_zh if attr == "_status" else basis_zh
+                value = fn(product) if product else ""
             elif attr.startswith("detail:"):
                 value = decision.details.get(attr.split(":", 1)[1])
             else:
@@ -210,7 +249,10 @@ def _write_actions(
 
 
 def _write_attention(
-    sheet, priorities: Sequence[RegionPriority], products: Sequence[ProductRow]
+    sheet,
+    priorities: Sequence[RegionPriority],
+    products: Sequence[ProductRow],
+    notes: Optional[dict[tuple[str, str], str]] = None,
 ) -> None:
     """SKU x region gaps that Actions can't show cleanly, for one of two
     reasons — the Reason column says which:
@@ -266,7 +308,7 @@ def _write_attention(
                     "gap": assessment.shortfall,
                     "gap_cases": assessment.need_cases,
                     "cover_days": assessment.cover_days,
-                    "reason": reason,
+                    "reason": _with_note(reason, (notes or {}).get((rp.product_id, rp.region))),
                     "rule_id": "R1-retail-cover",
                 }
             )
@@ -288,7 +330,7 @@ def _write_attention(
                     "gap": assessment.gap,
                     "gap_cases": assessment.need_cases,
                     "cover_days": assessment.cover_days,
-                    "reason": reason,
+                    "reason": _with_note(reason, (notes or {}).get((rp.product_id, rp.region))),
                     "rule_id": "R2-lock-cover",
                 }
             )
@@ -314,6 +356,107 @@ def _write_attention(
     sheet.freeze_panes = "C2"
     if ordered:
         sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{1 + len(ordered)}"
+
+
+def _with_note(reason: str, note: Optional[str]) -> str:
+    return f"{reason}；{note}" if note else reason
+
+
+def _write_hints(
+    sheet, hints: Sequence[ReleaseHint], products: Sequence[ProductRow]
+) -> None:
+    """For a person rather than the ERP: wholesale out (add a production
+    order) and suspected delistings (confirm before releasing). Neither is a
+    movement on the Actions sheet."""
+    descriptions = {p.product_id: p.name for p in products}
+    columns: list[tuple[str, str, Optional[str], int]] = [
+        ("类型", "_type", None, 12),
+        ("SKU", "sku", None, 18),
+        ("Description", "_description", None, 44),
+        ("Sales Rank", "sales_rank", _INT, 11),
+        ("Region", "region", None, 8),
+        ("已锁定 (pcs)", "locked", _INT, 13),
+        ("建议释放 (pcs)", "suggested_release", _INT, 14),
+        ("提示", "_text", None, 70),
+    ]
+    for index, (label, _, _, _) in enumerate(columns, start=1):
+        _style_header(sheet.cell(row=1, column=index, value=label))
+    if not hints:
+        sheet.cell(row=2, column=1, value="Nothing to flag.").font = Font(italic=True)
+    for row_index, hint in enumerate(hints, start=2):
+        for col_index, (_, attr, fmt, _) in enumerate(columns, start=1):
+            if attr == "_type":
+                value = hint_type_zh(hint)
+            elif attr == "_description":
+                value = descriptions.get(hint.product_id, "")
+            elif attr == "_text":
+                value = hint_text_zh(hint)
+            else:
+                value = getattr(hint, attr)
+            cell = sheet.cell(row=row_index, column=col_index, value=value)
+            if fmt:
+                cell.number_format = fmt
+    for index, (_, _, _, width) in enumerate(columns, start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.freeze_panes = "C2"
+    if hints:
+        sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{1 + len(hints)}"
+
+
+def _write_listing(
+    sheet, alerts: Sequence[ListingAlert], products: Sequence[ProductRow]
+) -> None:
+    """Products whose lock leans on a late shipment, one row per region —
+    e-commerce runs out before it lands, so the live-stream listing needs
+    adjusting for that window. Best seller first.
+
+    Built from every decision, including PX ones held out of Actions: the
+    stockout is just as real there.
+    """
+    descriptions = {p.product_id: p.name for p in products}
+    columns: list[tuple[str, str, Optional[str], int]] = [
+        ("SKU", "sku", None, 18),
+        ("Description", "_description", None, 44),
+        ("Sales Rank", "sales_rank", _INT, 11),
+        ("Region", "region", None, 8),
+        ("From WH", "_warehouses", None, 20),
+        ("Cover Days", "cover_days", _DEC, 11),
+        ("预计断货日", "stockout_date", None, 13),
+        ("期货到货日", "arrival_date", None, 13),
+        ("断货天数", "stockout_gap_days", _DEC, 10),
+        ("晚到期货锁定 (pcs)", "quantity", _INT, 16),
+        ("Cases", "cases", _INT, 8),
+        ("直播提示", "_text", None, 60),
+    ]
+    for index, (label, _, _, _) in enumerate(columns, start=1):
+        _style_header(sheet.cell(row=1, column=index, value=label))
+
+    if not alerts:
+        sheet.cell(
+            row=2,
+            column=1,
+            value="No lock leans on a late shipment — no listing to adjust.",
+        ).font = Font(italic=True)
+
+    for row_index, alert in enumerate(alerts, start=2):
+        for col_index, (_, attr, fmt, _) in enumerate(columns, start=1):
+            if attr == "_description":
+                value = descriptions.get(alert.product_id, "")
+            elif attr == "_warehouses":
+                value = ", ".join(alert.warehouses)
+            elif attr == "_text":
+                value = listing_alert_text_zh(alert)
+            else:
+                value = getattr(alert, attr)
+            cell = sheet.cell(row=row_index, column=col_index, value=value)
+            if fmt:
+                cell.number_format = fmt
+
+    for index, (_, _, _, width) in enumerate(columns, start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.freeze_panes = "C2"
+    if alerts:
+        sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{1 + len(alerts)}"
 
 
 def _write_products(
@@ -360,7 +503,7 @@ def _write_products(
                 cell.number_format = _INT
                 column += 1
 
-    widths = [6, 20, 46, 20, 10, 10, 11, 10, 11, 14, 12, 13, 11, 13, 14, 16, 12]
+    widths = [6, 20, 46, 20, 10, 10, 11, 10, 11, 14, 12, 11, 11, 11, 13, 11, 13, 14, 16, 12]
     for index, width in enumerate(widths, start=1):
         sheet.column_dimensions[get_column_letter(index)].width = width
     for index in range(len(_LEAD_COLUMNS) + 1, column):
@@ -394,6 +537,11 @@ def build_manifest(
     decisions: int = 0,
     blocked: Optional[dict[str, int]] = None,
     priority_counts: Optional[dict[str, int]] = None,
+    listing_alerts: int = 0,
+    jewelry_excluded: int = 0,
+    day_mode=None,
+    status_counts: Optional[dict[str, int]] = None,
+    stale_sales: Optional[tuple[int, int, str]] = None,
 ) -> dict:
     return {
         "Generated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -402,6 +550,26 @@ def build_manifest(
         "Requested top N": top_n,
         "Sold in last 7 days": f"{active} of {len(products)}",
         "Rows matching filter (server)": total_available,
+        "Jewelry excluded": jewelry_excluded,
+        **(
+            {
+                "Latest day recorded": "yes" if day_mode.latest_recorded else "no — last 2 days used as the latest day",
+                "Store rhythm (recent ÷ 7d avg)": round(day_mode.recent_factor, 2),
+            }
+            if day_mode is not None
+            else {}
+        ),
+        **{f"Sales status — {s}": n for s, n in (status_counts or {}).items()},
+        **(
+            {
+                "⚠ Sales may be stale": (
+                    f"{stale_sales[0]}/{stale_sales[1]} products have the same "
+                    f"1/2/7/30-day sales as {stale_sales[2]}"
+                )
+            }
+            if stale_sales
+            else {}
+        ),
         "Warehouses": ", ".join(warehouses),
         "Actions": decisions,
         # Counts only — these rows are deliberately absent from the Actions
@@ -418,5 +586,6 @@ def build_manifest(
             f"Priority — {label}": count
             for label, count in sorted((priority_counts or {}).items())
         },
+        "Listing to adjust (late expected locked)": listing_alerts,
         "Filter": filter_,
     }

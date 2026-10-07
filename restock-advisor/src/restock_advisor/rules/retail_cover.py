@@ -143,10 +143,11 @@ class RetailCoverRule:
         inspectable is what lets a run say how many gaps it skipped and why,
         without re-deriving the arithmetic.
         """
-        if not product.avg_daily_7d:
-            # Nothing sold in the last 7 days, so there is no cover to require.
-            # (The API reports sentinel stockout figures for these — 16,817
-            # days — which must never be read as real.)
+        if not product.demand_daily:
+            # No demand: nothing sold in the last 7 days, or velocity.py judged
+            # the product delisted. Either way there is no cover to require.
+            # (The API reports sentinel stockout figures for non-sellers —
+            # 16,817 days — which must never be read as real.)
             return []
 
         return [
@@ -160,7 +161,7 @@ class RetailCoverRule:
     def _assess_target(
         self, product: ProductRow, target: CoverTarget
     ) -> Optional[CoverAssessment]:
-        daily_demand = target.demand_share * product.avg_daily_7d
+        daily_demand = target.demand_share * product.demand_daily
         required = target.required_days * daily_demand
         available = _available(product, target.warehouse)
         shortfall = required - available
@@ -257,7 +258,7 @@ def _reason(
     text = (
         f"{target.warehouse} retail cover {cover_days:,.1f} days vs "
         f"{target.required_days:,.0f} required "
-        f"({target.demand_share:.0%} of {product.avg_daily_7d:,.0f}/day "
+        f"({target.demand_share:.0%} of {product.demand_daily:,.0f}/day "
         f"= {daily_demand:,.0f}/day); short {shortfall:,.0f} pcs; "
         f"moving {cases} from {allocation.locked:,.0f} locked at {allocation.source}"
     )

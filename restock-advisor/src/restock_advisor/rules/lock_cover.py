@@ -11,13 +11,24 @@ locks, where rule 1 refuses to *move* them: an unapproved lock can't be actioned
 but the stock behind it is still spoken for.
 
 Where a new lock is placed turns on one question: **will what's already committed
-last until the expected stock lands?** If an incoming shipment arrives inside the
-current cover, it carries the lock and the saleable stock stays with the
-wholesale team. Otherwise the lock goes on stock in the building.
+last until the expected stock lands?** Pools are drawn in this order:
+
+1. Expected stock arriving inside the current cover — it carries the lock and the
+   saleable stock stays with the wholesale team.
+2. Stock in the building.
+3. Expected stock arriving *after* the current cover runs out. Still worth
+   locking, but e-commerce will be out of stock until it lands, so the decision
+   is marked `listing_risk` — the live-stream listing needs adjusting so it
+   doesn't keep selling through the gap.
+
+Only the *unlocked* part of a shipment is lockable: a shipment's
+`quantityExpected` is its full size, and what's already locked against it is
+reported separately in `quantityLock`. Per warehouse, the total is also capped at
+the report's own `wholesale_expected` (unlocked expected) figure.
 """
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Iterable, Optional, Sequence
 
 from restock_advisor.models import Decision, ProductRow
@@ -31,6 +42,13 @@ COVER_DAYS = 60
 
 POOL_ON_HAND = "on-hand"
 POOL_EXPECTED = "expected"
+#: Expected stock that lands after the current cover runs out — see module
+#: docstring.
+POOL_EXPECTED_LATE = "expected-late"
+
+#: Draw order. Expected stock in time first, so saleable stock stays with the
+#: wholesale team; late expected last, since locking it leaves a stockout gap.
+POOL_ORDER = (POOL_EXPECTED, POOL_ON_HAND, POOL_EXPECTED_LATE)
 
 #: Nothing at the source rounds up to even one whole case, so there is
 #: nothing to lock — whether that's because nothing is unlocked there at all,
@@ -86,6 +104,12 @@ class Arrival:
     quantity_locked: float = 0.0
 
     @property
+    def unlocked(self) -> float:
+        """What's left to lock: `quantity` is the whole shipment, and part of it
+        may already be locked."""
+        return max(self.quantity - self.quantity_locked, 0.0)
+
+    @property
     def eta_known(self) -> bool:
         return self.days_until_delivery is not None
 
@@ -104,6 +128,15 @@ class LockAllocation:
     quantity: float
     available: float
     eta_unknown: bool = False
+    #: Late-expected pool only: the earliest late shipment's delivery date and
+    #: how many days e-commerce is out of stock before it lands.
+    arrival_date: str = ""
+    arrival_days: Optional[float] = None
+    stockout_gap_days: Optional[float] = None
+
+    @property
+    def listing_risk(self) -> bool:
+        return self.pool == POOL_EXPECTED_LATE
 
 
 @dataclass
@@ -160,7 +193,7 @@ class LockCoverRule:
     def assess(
         self, product: ProductRow, context: RuleContext
     ) -> list[LockAssessment]:
-        if not product.avg_daily_7d:
+        if not product.demand_daily:
             return []
 
         return [
@@ -175,7 +208,7 @@ class LockCoverRule:
         self, product: ProductRow, region: LockRegion, context: RuleContext
     ) -> Optional[LockAssessment]:
         warehouses = [w for w in region.warehouses if w in context.warehouses]
-        daily_demand = region.demand_share * product.avg_daily_7d
+        daily_demand = region.demand_share * product.demand_daily
         coverage = _coverage(product, warehouses)
         required = self.cover_days * daily_demand
         gap = required - coverage
@@ -221,8 +254,14 @@ class LockCoverRule:
                 rule_id=self.rule_id,
                 source_pool=allocation.pool,
                 needs_review=allocation.eta_unknown,
+                listing_risk=allocation.listing_risk,
+                arrival_date=allocation.arrival_date or None,
                 reason=_reason(region, product, allocation, assessment, self.cover_days),
-                details={**shared, "source_available": allocation.available},
+                details={
+                    **shared,
+                    "source_available": allocation.available,
+                    **_late_details(allocation),
+                },
             )
             for allocation in assessment.allocations
         ]
@@ -240,22 +279,26 @@ class LockCoverRule:
             return []
 
         expected = {
-            w: _qualifying_expected(product, w, cover_days, context) for w in warehouses
+            w: _expected_pools(product, w, cover_days, context) for w in warehouses
         }
-        # An incoming shipment that lands in time carries the lock, leaving the
-        # saleable stock with the wholesale team.
-        pools = (
-            [POOL_EXPECTED, POOL_ON_HAND]
-            if any(qty for qty, _ in expected.values())
-            else [POOL_ON_HAND, POOL_EXPECTED]
-        )
 
         allocations: list[LockAllocation] = []
         remaining = need_cases
-        for pool in pools:
+        for pool in POOL_ORDER:
             for warehouse in warehouses:
+                pools = expected[warehouse]
+                extra: dict = {}
                 if pool == POOL_EXPECTED:
-                    available, eta_unknown = expected[warehouse]
+                    available, eta_unknown = pools.in_time, pools.in_time_eta_unknown
+                elif pool == POOL_EXPECTED_LATE:
+                    available, eta_unknown = pools.late, False
+                    if pools.first_late is not None:
+                        days = pools.first_late.days_until_delivery
+                        extra = {
+                            "arrival_date": pools.first_late.delivery_date,
+                            "arrival_days": days,
+                            "stockout_gap_days": max(days - cover_days, 0.0),
+                        }
                 else:
                     available = product.warehouses[warehouse].wholesale_saleable
                     eta_unknown = False
@@ -270,6 +313,7 @@ class LockCoverRule:
                             quantity=float(take * product.case_pack),
                             available=available,
                             eta_unknown=eta_unknown,
+                            **extra,
                         )
                     )
                     remaining -= take
@@ -287,28 +331,70 @@ def _coverage(product: ProductRow, warehouses: Iterable[str]) -> float:
     )
 
 
-def _qualifying_expected(
-    product: ProductRow, warehouse: str, cover_days: float, context: RuleContext
-) -> tuple[float, bool]:
-    """Expected stock that lands before the current commitment runs out.
+@dataclass(frozen=True)
+class ExpectedPools:
+    """One warehouse's lockable expected stock, split by whether it lands in
+    time."""
 
-    Returns (quantity, any_eta_unknown). With no arrivals looked up at all, the
-    answer is zero — an unknown schedule is never assumed to be a good one.
+    #: Lands within the current cover, or has no usable ETA (flagged).
+    in_time: float = 0.0
+    in_time_eta_unknown: bool = False
+    #: Lands after the current cover runs out.
+    late: float = 0.0
+    #: The earliest late shipment — when e-commerce gets stock back.
+    first_late: Optional[Arrival] = None
+
+
+def _expected_pools(
+    product: ProductRow, warehouse: str, cover_days: float, context: RuleContext
+) -> ExpectedPools:
+    """Unlocked expected stock at one warehouse, split into in-time and late.
+
+    With no arrivals looked up at all, there is nothing — an unknown schedule is
+    never assumed to be a good one. Each shipment contributes only its unlocked
+    part, and the warehouse total is capped at the report's `wholesale_expected`
+    (unlocked expected), taking shipments earliest-first so the cap trims the
+    latest ones.
     """
     arrivals = context.expected_arrivals.get(f"{product.product_id}|{warehouse}")
     if not arrivals:
-        return 0.0, False
+        return ExpectedPools()
 
-    quantity = 0.0
+    stock = product.warehouses.get(warehouse)
+    budget = stock.wholesale_expected if stock else 0.0
+
+    in_time = late = 0.0
     eta_unknown = False
-    for arrival in arrivals:
+    first_late: Optional[Arrival] = None
+    # Dated shipments earliest first; undated ones last.
+    for arrival in sorted(
+        arrivals,
+        key=lambda a: (not a.eta_known, a.days_until_delivery or 0),
+    ):
+        take = min(arrival.unlocked, budget)
+        if take <= 0:
+            continue
+        budget -= take
         if arrival.arrives_within(cover_days):
-            quantity += arrival.quantity
+            in_time += take
         elif not arrival.eta_known:
             # Recommended anyway, but flagged for someone to check.
-            quantity += arrival.quantity
+            in_time += take
             eta_unknown = True
-    return quantity, eta_unknown
+        else:
+            late += take
+            if first_late is None:
+                first_late = arrival
+    return ExpectedPools(in_time, eta_unknown, late, first_late)
+
+
+def _late_details(allocation: LockAllocation) -> dict[str, float]:
+    if not allocation.listing_risk or allocation.arrival_days is None:
+        return {}
+    return {
+        "arrival_days": allocation.arrival_days,
+        "stockout_gap_days": round(allocation.stockout_gap_days or 0.0, 1),
+    }
 
 
 def _reason(
@@ -319,15 +405,21 @@ def _reason(
     cover_days_target: int,
 ) -> str:
     cases = f"{allocation.cases:,} case" + ("s" if allocation.cases != 1 else "")
-    source = (
-        f"expected stock at {allocation.warehouse}"
-        if allocation.pool == POOL_EXPECTED
-        else f"saleable stock at {allocation.warehouse}"
-    )
+    if allocation.pool == POOL_EXPECTED:
+        source = f"expected stock at {allocation.warehouse}"
+    elif allocation.pool == POOL_EXPECTED_LATE:
+        gap = round(allocation.stockout_gap_days or 0)
+        source = (
+            f"late expected stock at {allocation.warehouse} "
+            f"(lands {allocation.arrival_date}, ~{gap:,} day{'s' if gap != 1 else ''} "
+            "after cover runs out — adjust the live-stream listing)"
+        )
+    else:
+        source = f"saleable stock at {allocation.warehouse}"
     text = (
         f"{region.name} lock cover {assessment.cover_days:,.1f} days vs "
         f"{cover_days_target} required "
-        f"({region.demand_share:.0%} of {product.avg_daily_7d:,.0f}/day); "
+        f"({region.demand_share:.0%} of {product.demand_daily:,.0f}/day); "
         f"short {assessment.gap:,.0f} pcs; lock {cases} against {source}"
     )
     if allocation.eta_unknown:
@@ -348,11 +440,11 @@ def arrival_lookup_candidates(
     """
     candidates: set[tuple[str, str]] = set()
     for product in products:
-        if not product.avg_daily_7d:
+        if not product.demand_daily:
             continue
         for region in regions:
             in_play = [w for w in region.warehouses if w in warehouses]
-            daily_demand = region.demand_share * product.avg_daily_7d
+            daily_demand = region.demand_share * product.demand_daily
             if cover_days * daily_demand - _coverage(product, in_play) <= 0:
                 continue
             for warehouse in in_play:
@@ -407,3 +499,70 @@ def blocked_summary(
                     counts.get(assessment.blocked_reason, 0) + 1
                 )
     return counts
+
+
+@dataclass(frozen=True)
+class ListingAlert:
+    """One product x region whose lock leans on late expected stock, so
+    e-commerce will run out before it lands — the live-stream listing needs
+    adjusting so it doesn't keep selling through the gap."""
+
+    product_id: str
+    sku: str
+    region: str
+    warehouses: tuple[str, ...]
+    cover_days: float
+    stockout_date: str
+    arrival_date: str
+    stockout_gap_days: float
+    quantity: float
+    cases: int
+    sales_rank: Optional[int] = None
+
+
+def stockout_date(arrival_date: str, stockout_gap_days: float) -> str:
+    """When e-commerce runs out: the late shipment's delivery date, minus the
+    days it lands after cover is gone. "" when there's no date to anchor on."""
+    if not arrival_date:
+        return ""
+    landed = date.fromisoformat(arrival_date)
+    return (landed - timedelta(days=round(stockout_gap_days))).isoformat()
+
+
+def listing_alerts(decisions: Iterable[Decision]) -> list[ListingAlert]:
+    """`listing_risk` decisions rolled up to one row per product x region,
+    best seller first.
+
+    Where a region's late lock spans more than one warehouse, the earliest
+    arrival is the one that ends the stockout, so it sets the dates.
+    """
+    grouped: dict[tuple[str, str], list[Decision]] = {}
+    for decision in decisions:
+        if decision.listing_risk:
+            grouped.setdefault((decision.product_id, decision.to_warehouse or ""), []).append(
+                decision
+            )
+
+    alerts: list[ListingAlert] = []
+    for (product_id, region), rows in grouped.items():
+        first = min(rows, key=lambda d: d.details.get("arrival_days", 0.0))
+        gap = first.details.get("stockout_gap_days", 0.0)
+        arrival = first.arrival_date or ""
+        stockout = stockout_date(arrival, gap)
+        alerts.append(
+            ListingAlert(
+                product_id=product_id,
+                sku=first.sku,
+                region=region,
+                warehouses=tuple(dict.fromkeys(d.from_warehouse or "" for d in rows)),
+                cover_days=first.details.get("cover_days", 0.0),
+                stockout_date=stockout,
+                arrival_date=arrival,
+                stockout_gap_days=gap,
+                quantity=sum(d.quantity or 0 for d in rows),
+                cases=sum(d.quantity_cases or 0 for d in rows),
+                sales_rank=first.sales_rank,
+            )
+        )
+    alerts.sort(key=lambda a: (a.sales_rank is None, a.sales_rank or 0, a.region))
+    return alerts

@@ -9,7 +9,7 @@ import pytest
 
 from restock_advisor.models import Decision
 from restock_advisor.rank import rank_by_sales
-from restock_advisor.report.labels import chinese_action
+from restock_advisor.report.labels import chinese_action, listing_alert_zh
 from restock_advisor.rules.base import RuleContext
 from restock_advisor.rules.lock_cover import LockCoverRule
 from restock_advisor.rules.retail_cover import RetailCoverRule
@@ -57,6 +57,34 @@ def test_every_combination_maps_to_its_label(action, warehouse, pool, expected):
     assert chinese_action(decision(action, warehouse, pool)) == expected
 
 
+def test_a_late_shipment_lock_is_still_the_supplied_label():
+    """Locking a late shipment is the same ERP operation; the lateness goes in
+    the live-stream column, not an invented tenth label."""
+    assert chinese_action(decision("LOCK_STOCK", "NJ(Ethel)", "expected-late")) == (
+        "Ethel期货锁定"
+    )
+
+
+def test_listing_alert_names_the_stockout_window():
+    late = Decision(
+        sku="TEST-1",
+        product_id="p1",
+        action="LOCK_STOCK",
+        from_warehouse="CA",
+        source_pool="expected-late",
+        listing_risk=True,
+        arrival_date="2026-11-15",
+        details={"stockout_gap_days": 12.4},
+    )
+    assert listing_alert_zh(late) == (
+        "期货 11-15 到货，预计 11-03 起断货约 12 天，请调整直播间 listing"
+    )
+
+
+def test_listing_alert_is_blank_for_an_in_time_lock():
+    assert listing_alert_zh(decision("LOCK_STOCK", "CA", "expected")) == ""
+
+
 def test_the_nine_labels_are_exactly_the_ones_supplied():
     produced = {
         chinese_action(decision(action, warehouse, pool))
@@ -93,3 +121,36 @@ def test_every_real_decision_gets_a_label(raw_rows):
     labels = {chinese_action(d) for d in decisions}
     assert "" not in labels
     assert labels <= SUPPLIED_LABELS
+
+
+def test_release_and_cross_region_labels():
+    assert chinese_action(decision("RELEASE_LOCK", "NJ(Ethel)", "locked-local")) == "Ethel锁定库存释放"
+    assert chinese_action(decision("RELEASE_LOCK", "CA", "locked-expected")) == "洛杉矶锁定库存释放"
+    east_west = Decision(sku="T", product_id="p1", action="CROSS_REGION_TRANSFER",
+                         from_warehouse="NJ(Ethel)", to_warehouse="CA")
+    west_east = Decision(sku="T", product_id="p1", action="CROSS_REGION_TRANSFER",
+                         from_warehouse="CA", to_warehouse="NJ")
+    assert chinese_action(east_west) == "美东调美西"
+    assert chinese_action(west_east) == "美西调美东"
+
+
+def test_hint_wording():
+    from restock_advisor.report.labels import hint_text_zh
+    from restock_advisor.rules.release import ReleaseHint
+
+    delisted = ReleaseHint("delisted", "p1", "T", "NJ", locked=3600, suggested_release=3600)
+    assert hint_text_zh(delisted) == "疑似下架，已锁定 3,600 件，建议释放 3,600 件（请确认后操作）"
+    production = ReleaseHint("production", "p1", "T", "CA", locked=9000, suggested_release=6840)
+    assert "请增加生产单" in hint_text_zh(production)
+
+
+def test_cross_region_note_lands_on_the_destination():
+    from restock_advisor.report.labels import cross_region_notes_zh
+
+    rows = [
+        Decision(sku="T", product_id="p1", action="CROSS_REGION_TRANSFER",
+                 from_warehouse="NJ(Ethel)", to_warehouse="CA", quantity_cases=60),
+        Decision(sku="T", product_id="p1", action="CROSS_REGION_TRANSFER",
+                 from_warehouse="NJ(Heller)", to_warehouse="CA", quantity_cases=40),
+    ]
+    assert cross_region_notes_zh(rows) == {("p1", "CA"): "已建议美东调美西 100 箱"}

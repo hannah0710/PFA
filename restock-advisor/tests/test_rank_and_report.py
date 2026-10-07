@@ -165,3 +165,96 @@ def test_workbook_says_why_the_actions_sheet_is_empty(tmp_path, raw_rows):
     )
     actions = openpyxl.load_workbook(path)["Actions"]
     assert "No decision rules" in actions.cell(2, 1).value
+
+
+def _late_lock(product) -> "Decision":
+    from restock_advisor.models import Decision
+
+    return Decision(
+        sku=product.sku,
+        product_id=product.product_id,
+        action="LOCK_STOCK",
+        quantity=480,
+        quantity_cases=20,
+        from_warehouse="NJ(Ethel)",
+        to_warehouse="NJ",
+        source_pool="expected-late",
+        listing_risk=True,
+        arrival_date="2026-11-15",
+        sales_rank=1,
+        details={"cover_days": 17.1, "arrival_days": 40, "stockout_gap_days": 22.9},
+    )
+
+
+def test_late_locks_surface_on_actions_and_the_listing_sheet(tmp_path, raw_rows):
+    from restock_advisor.rules.lock_cover import listing_alerts
+
+    products = rank_by_sales(wash_rows(raw_rows))
+    late = _late_lock(products[0])
+    listing = listing_alerts([late])
+    path = write_workbook(
+        tmp_path / "decisions.xlsx",
+        products,
+        warehouse_names(products),
+        [late],
+        {"Generated": "test"},
+        listing=listing,
+    )
+    book = openpyxl.load_workbook(path)
+
+    actions = book["Actions"]
+    headers = [c.value for c in actions[1]]
+    hint = actions.cell(2, headers.index("直播提示") + 1).value
+    assert hint == "期货 11-15 到货，预计 10-23 起断货约 23 天，请调整直播间 listing"
+    # The ERP operation is unchanged — only the hint column says it's late.
+    assert actions.cell(2, headers.index("操作类型") + 1).value == "Ethel期货锁定"
+
+    sheet = book["Listing 调整"]
+    headers = [c.value for c in sheet[1]]
+    row = {h: sheet.cell(2, i + 1).value for i, h in enumerate(headers)}
+    assert row["SKU"] == products[0].sku
+    assert row["预计断货日"] == "2026-10-23"
+    assert row["期货到货日"] == "2026-11-15"
+    assert row["Cases"] == 20
+
+
+def test_listing_sheet_says_when_there_is_nothing_to_adjust(tmp_path, raw_rows):
+    products = wash_rows(raw_rows)
+    path = write_workbook(
+        tmp_path / "decisions.xlsx",
+        products,
+        warehouse_names(products),
+        [],
+        {"Generated": "test"},
+    )
+    sheet = openpyxl.load_workbook(path)["Listing 调整"]
+    assert "no listing to adjust" in sheet.cell(2, 1).value
+
+
+def test_hints_sheet_and_status_columns(tmp_path, raw_rows):
+    from restock_advisor import velocity
+    from restock_advisor.rules.release import ReleaseHint
+    from restock_advisor.wash import exclude_jewelry
+
+    products, _ = exclude_jewelry(rank_by_sales(wash_rows(raw_rows)))
+    velocity.apply(products)
+    hint = ReleaseHint("delisted", products[0].product_id, products[0].sku, "NJ",
+                       locked=480, suggested_release=480, sales_rank=1)
+    path = write_workbook(
+        tmp_path / "decisions.xlsx",
+        products,
+        warehouse_names(products),
+        [],
+        {"Generated": "test"},
+        hints=[hint],
+    )
+    book = openpyxl.load_workbook(path)
+    sheet = book["提示"]
+    assert sheet.cell(2, 1).value == "疑似下架"
+    assert sheet.cell(2, 2).value == products[0].sku
+
+    top = book["Top Sellers"]
+    headers = [c.value for c in top[1]]
+    assert "销售状态" in headers and "需求依据" in headers
+    status_col = headers.index("销售状态") + 1
+    assert top.cell(3, status_col).value in {"正常", "疑似下架", "动销变慢", "新品/放量"}

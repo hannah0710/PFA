@@ -9,7 +9,7 @@ inspected rather than relying on raise_for_status.
 import json
 import time
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 
@@ -21,6 +21,14 @@ from restock_advisor.config import (
     LANG_EN,
     MODEL_URL,
     PAGED_URL,
+    CUSTOMER_SELECTOR_PAGED_URL,
+    CUSTOMER_SELECTOR_URL,
+    ORDER_LOCK_MODEL_URL,
+    ORDER_LOCK_PAGED_URL,
+    PRODUCTS_MODEL_URL,
+    PRODUCTS_PAGED_URL,
+    SALE_STOCK_MODEL_URL,
+    SALE_STOCK_PAGED_URL,
     SERVICE,
     SORT_FIELD,
 )
@@ -71,6 +79,8 @@ class RestockClient:
         )
         self._model: Optional[dict] = None
         self._arrivals_filter: Optional[dict] = None
+        self._products_filter: Optional[dict] = None
+        self._order_lock_filter: Optional[dict] = None
 
     def __enter__(self) -> "RestockClient":
         return self
@@ -172,11 +182,25 @@ class RestockClient:
         return payload.get("rows") or [], payload.get("total") or 0
 
     def fetch_top(
-        self, n: int, filter_: Optional[dict] = None
+        self,
+        n: int,
+        filter_: Optional[dict] = None,
+        skip: Optional[Callable[[dict], bool]] = None,
     ) -> tuple[list[dict], int]:
-        """The n best sellers by last-7-day qty, ordered server-side."""
-        rows, total = self.fetch_page(page=1, page_size=n, filter_=filter_)
-        return rows[:n], total
+        """The n best sellers by last-7-day qty, ordered server-side.
+
+        Rows `skip` rejects don't count toward n, so pages keep coming until n
+        kept rows are in hand (or the catalog runs out). The skipped rows are
+        dropped, not returned.
+        """
+        kept: list[dict] = []
+        page = 1
+        while True:
+            rows, total = self.fetch_page(page=page, page_size=n, filter_=filter_)
+            kept.extend(r for r in rows if not (skip and skip(r)))
+            if len(kept) >= n or not rows or page * n >= total:
+                return kept[:n], total
+            page += 1
 
     def fetch_expected_arrivals(
         self, product_id: str, product_number: str, warehouse_id: str
@@ -205,6 +229,123 @@ class RestockClient:
         }
         payload = self._unwrap(self._post(ARRIVALS_PAGED_URL, body))
         return payload.get("rows") or []
+
+    def fetch_products_page(
+        self, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE
+    ) -> tuple[list[dict], int]:
+        """One page of the product master (biz.pfa.com/product/manage).
+
+        Same grid convention as the restock report: `pageInfo` + `filter`, the
+        filter taken from the page's own model.
+        """
+        if self._products_filter is None:
+            model = self._unwrap(self._get(PRODUCTS_MODEL_URL))
+            self._products_filter = dict((model or {}).get("filter") or {})
+        body = {
+            "pageInfo": json.dumps(
+                {"page": page, "pageSize": page_size, "sort": "updateTime", "order": "desc"}
+            ),
+            "filter": json.dumps(self._products_filter),
+        }
+        payload = self._unwrap(self._post(PRODUCTS_PAGED_URL, body))
+        return payload.get("rows") or [], payload.get("total") or 0
+
+    def fetch_products(self, page_size: int = DEFAULT_PAGE_SIZE) -> list[dict]:
+        """The whole product master, paged until exhausted."""
+        rows: list[dict] = []
+        page = 1
+        while True:
+            batch, total = self.fetch_products_page(page=page, page_size=page_size)
+            rows.extend(batch)
+            if not batch or len(rows) >= total:
+                return rows
+            page += 1
+
+    def fetch_sale_stock_page(
+        self, page: int = 1, page_size: int = 50, sort: str = "quantityUncommit"
+    ) -> tuple[list[dict], int, dict]:
+        """One page of the sale-stock grid, plus the model it came from."""
+        model = self._unwrap(self._get(SALE_STOCK_MODEL_URL)) or {}
+        body = {
+            "pageInfo": json.dumps(
+                {"page": page, "pageSize": page_size, "sort": sort, "order": "desc"}
+            ),
+            "filter": json.dumps(dict(model.get("filter") or {})),
+        }
+        payload = self._unwrap(self._post(SALE_STOCK_PAGED_URL, body))
+        return payload.get("rows") or [], payload.get("total") or 0, model
+
+    def fetch_order_lock_model(self, product_id: str, corp_id: Optional[str] = None) -> dict:
+        """The order-list popup's model for one product (filter, statuses)."""
+        params = {"productId": product_id}
+        if corp_id:
+            params["corpId"] = corp_id
+        return self._unwrap(self._request("GET", ORDER_LOCK_MODEL_URL, params=params)) or {}
+
+    def fetch_order_locks(
+        self, product_id: str, filter_overrides: Optional[dict] = None, page_size: int = 200
+    ) -> list[dict]:
+        """Every customer order line for one product, as the popup lists them."""
+        if self._order_lock_filter is None:
+            model = self.fetch_order_lock_model(product_id)
+            self._order_lock_filter = dict(model.get("filter") or {})
+        filter_ = {**self._order_lock_filter, "productId": product_id, **(filter_overrides or {})}
+        rows: list[dict] = []
+        page = 1
+        while True:
+            body = {
+                "pageInfo": json.dumps(
+                    {"page": page, "pageSize": page_size, "sort": "createTime", "order": "desc"}
+                ),
+                "filter": json.dumps(filter_),
+            }
+            payload = self._unwrap(self._post(ORDER_LOCK_PAGED_URL, body))
+            batch = payload.get("rows") or []
+            rows.extend(batch)
+            if not batch or len(rows) >= (payload.get("total") or 0):
+                return rows
+            page += 1
+
+    def order_warehouses(self, product_id: str) -> list[dict]:
+        """Every sale warehouse with its company — orders are queried per
+        (company, warehouse), as the popup does."""
+        return list(self.fetch_order_lock_model(product_id).get("warehouses") or [])
+
+    def fetch_wait_auditing_orders(
+        self, product_id: str, corp_id: str, warehouse_id: str
+    ) -> list[dict]:
+        """Unconfirmed (Wait Auditing) customer orders for one product at one
+        warehouse."""
+        from restock_advisor.config import ORDER_STATUS_WAIT_AUDITING
+
+        return self.fetch_order_locks(
+            product_id,
+            {
+                "corpId": corp_id,
+                "warehouseId": warehouse_id,
+                "statuses": [ORDER_STATUS_WAIT_AUDITING],
+            },
+        )
+
+    def fetch_order_details(self, order_id: str) -> dict:
+        """One customer order with its lines: `{"order": {..., "subs": [...]}}`."""
+        from restock_advisor.config import ORDER_DETAILS_URL
+
+        return self._unwrap(self._request("GET", ORDER_DETAILS_URL, params={"id": order_id})) or {}
+
+    def find_customer(self, code: str) -> Optional[dict]:
+        """The customer whose code is exactly `code`, via the customer picker."""
+        model = self._unwrap(self._get(CUSTOMER_SELECTOR_URL)) or {}
+        filter_ = {**dict(model.get("filter") or {}), "keyword": code}
+        body = {
+            "pageInfo": json.dumps({"page": 1, "pageSize": 50, "sort": "code", "order": "asc"}),
+            "filter": json.dumps(filter_),
+        }
+        payload = self._unwrap(self._post(CUSTOMER_SELECTOR_PAGED_URL, body)) or {}
+        return next(
+            (c for c in payload.get("rows") or [] if str(c.get("code") or "").strip() == code),
+            None,
+        )
 
     def fetch_all(
         self, page_size: int = DEFAULT_PAGE_SIZE, filter_: Optional[dict] = None

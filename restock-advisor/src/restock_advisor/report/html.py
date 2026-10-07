@@ -8,7 +8,20 @@ from jinja2 import Environment
 from markupsafe import Markup
 
 from restock_advisor.models import Decision, ProductRow
-from restock_advisor.report.labels import blocked_reason_zh, px_reason_zh
+from restock_advisor.report.labels import (
+    basis_zh,
+    blocked_reason_zh,
+    chinese_action,
+    cross_region_notes_zh,
+    hint_text_zh,
+    hint_type_zh,
+    status_zh,
+    listing_alert_text_zh,
+    listing_alert_zh,
+    px_reason_zh,
+)
+from restock_advisor.rules.lock_cover import ListingAlert
+from restock_advisor.rules.release import ReleaseHint
 from restock_advisor.rules.priority import (
     P0,
     P1,
@@ -95,6 +108,7 @@ _TEMPLATE = """<!doctype html>
                 padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line);
                 background: var(--panel); color: var(--accent); white-space: nowrap; }
   .btn-toggle:hover { border-color: var(--accent); }
+  .listing { color: var(--warn); font-weight: 600; }
   tr.is-extra { display: none; }
   .panel.show-all tr.is-extra { display: table-row; }
 </style>
@@ -112,6 +126,8 @@ _TEMPLATE = """<!doctype html>
     <div class="card"><div class="k">Pending locks</div><div class="v">{{ pending_locks }}</div></div>
     <div class="card"><div class="k">Actions</div><div class="v">{{ decisions|length }}</div></div>
     <div class="card"><div class="k">Attention</div><div class="v">{{ attention|length }}</div></div>
+    <div class="card"><div class="k">Listing 调整</div><div class="v">{{ listing|length }}</div></div>
+    <div class="card"><div class="k">提示</div><div class="v">{{ hints|length }}</div></div>
   </div>
 
   <div class="panel">
@@ -128,10 +144,10 @@ _TEMPLATE = """<!doctype html>
     {% if decisions %}
     <div class="scroll"><table>
       <thead><tr>
-        <th>SKU</th><th>Description</th><th>Action</th><th>Priority</th><th class="num">Sales Rank</th><th>From</th><th>To</th>
+        <th>SKU</th><th>Description</th><th>Action</th><th>操作类型</th><th>Priority</th><th class="num">Sales Rank</th><th>状态</th><th>From</th><th>To</th>
         <th class="num">Order Qty</th><th class="num">Cases</th><th>Against</th>
         <th class="num">Source</th><th class="num">Unfilled</th>
-        <th class="num">Cover</th><th class="num">Required</th><th>Why</th>
+        <th class="num">Cover</th><th class="num">Required</th><th>直播提示</th><th>Why</th>
       </tr></thead>
       <tbody>
       {% for d in decisions %}
@@ -139,8 +155,10 @@ _TEMPLATE = """<!doctype html>
           <td class="sku">{{ d.sku }}</td>
           <td><span class="desc">{{ d.description }}</span></td>
           <td>{{ d.action }}</td>
+          <td>{{ d.zh }}</td>
           <td>{{ tier(d.priority) }}</td>
           <td class="num">{{ fmt(d.sales_rank) }}</td>
+          <td>{{ d.status }}{% if d.basis %}<br><span class="dash">{{ d.basis }}</span>{% endif %}</td>
           <td>{{ d.from_warehouse or '' }}</td>
           <td>{{ d.to_warehouse or '' }}</td>
           <td class="num"><b>{{ fmt(d.quantity) }}</b></td>
@@ -150,6 +168,7 @@ _TEMPLATE = """<!doctype html>
           <td class="num {% if d.unfilled %}low{% endif %}">{{ d.unfilled }}</td>
           <td class="num low">{{ d.cover }}</td>
           <td class="num">{{ d.required }}</td>
+          <td style="white-space:normal">{% if d.listing %}<span class="listing">{{ d.listing }}</span>{% endif %}</td>
           <td style="white-space:normal">{{ d.reason }}</td>
         </tr>
       {% endfor %}
@@ -191,6 +210,68 @@ _TEMPLATE = """<!doctype html>
     </table></div>
     {% else %}
     <p class="empty">Nothing to flag — every real gap produced a decision, and none of them were PX.</p>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <h2>Listing 调整{% if listing %} — {{ listing|length }} product{{ 's' if listing|length != 1 else '' }} will run out before late stock lands{% endif %}</h2>
+    {% if listing %}
+    <div class="scroll"><table>
+      <thead><tr>
+        <th>SKU</th><th>Description</th><th class="num">Sales Rank</th><th>Region</th><th>From</th>
+        <th class="num">Cover</th><th>预计断货日</th><th>期货到货日</th>
+        <th class="num">断货天数</th><th class="num">锁定 (pcs)</th><th class="num">Cases</th>
+        <th>直播提示</th>
+      </tr></thead>
+      <tbody>
+      {% for a in listing %}
+        <tr>
+          <td class="sku">{{ a.sku }}</td>
+          <td><span class="desc">{{ a.description }}</span></td>
+          <td class="num">{{ fmt(a.sales_rank) }}</td>
+          <td>{{ a.region }}</td>
+          <td>{{ a.warehouses }}</td>
+          <td class="num low">{{ a.cover }}</td>
+          <td>{{ a.stockout_date }}</td>
+          <td>{{ a.arrival_date }}</td>
+          <td class="num low">{{ a.gap }}</td>
+          <td class="num">{{ fmt(a.quantity) }}</td>
+          <td class="num">{{ fmt(a.cases) }}</td>
+          <td style="white-space:normal"><span class="listing">{{ a.text }}</span></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <p class="empty">No lock leans on a late shipment — no listing to adjust.</p>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <h2>提示{% if hints %} — {{ hints|length }} 条需要人工处理（增加生产单 / 疑似下架）{% endif %}</h2>
+    {% if hints %}
+    <div class="scroll"><table>
+      <thead><tr>
+        <th>类型</th><th>SKU</th><th>Description</th><th class="num">Sales Rank</th><th>Region</th>
+        <th class="num">已锁定</th><th class="num">建议释放</th><th>提示</th>
+      </tr></thead>
+      <tbody>
+      {% for h in hints %}
+        <tr>
+          <td><span class="listing">{{ h.type }}</span></td>
+          <td class="sku">{{ h.sku }}</td>
+          <td><span class="desc">{{ h.description }}</span></td>
+          <td class="num">{{ fmt(h.sales_rank) }}</td>
+          <td>{{ h.region }}</td>
+          <td class="num">{{ fmt(h.locked) }}</td>
+          <td class="num">{{ fmt(h.suggested_release) }}</td>
+          <td style="white-space:normal">{{ h.text }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <p class="empty">Nothing to flag.</p>
     {% endif %}
   </div>
 
@@ -291,14 +372,24 @@ class _View:
 class _DecisionView:
     """Presentation wrapper for one decision row."""
 
-    def __init__(self, decision: Decision, descriptions: dict[str, str], priority: str = ""):
+    def __init__(
+        self,
+        decision: Decision,
+        descriptions: dict[str, str],
+        priority: str = "",
+        product: Optional[ProductRow] = None,
+    ):
         self.sku = decision.sku
         self.action = decision.action
+        self.zh = chinese_action(decision)
+        self.status = status_zh(product) if product else ""
+        self.basis = basis_zh(product) if product else ""
         self.reason = decision.reason
         self.quantity = decision.quantity
         self.from_warehouse = decision.from_warehouse
         self.source_pool = decision.source_pool or ""
         self.needs_review = decision.needs_review
+        self.listing = listing_alert_zh(decision)
         self.to_warehouse = decision.to_warehouse
         self.description = descriptions.get(decision.product_id, "")
         self.cases = "" if decision.quantity_cases is None else f"{decision.quantity_cases:,}"
@@ -345,12 +436,45 @@ class _AttentionView:
         self.rule_id = rule_id
 
 
+class _HintView:
+    def __init__(self, hint: ReleaseHint, descriptions: dict[str, str]):
+        self.type = hint_type_zh(hint)
+        self.sku = hint.sku
+        self.description = descriptions.get(hint.product_id, "")
+        self.sales_rank = hint.sales_rank
+        self.region = hint.region
+        self.locked = hint.locked
+        self.suggested_release = hint.suggested_release
+        self.text = hint_text_zh(hint)
+
+
+class _ListingView:
+    """One `ListingAlert` row, formatted."""
+
+    def __init__(self, alert: ListingAlert, descriptions: dict[str, str]):
+        self.sku = alert.sku
+        self.description = descriptions.get(alert.product_id, "")
+        self.sales_rank = alert.sales_rank
+        self.region = alert.region
+        self.warehouses = ", ".join(alert.warehouses)
+        self.cover = f"{alert.cover_days:,.1f}"
+        self.stockout_date = alert.stockout_date
+        self.arrival_date = alert.arrival_date
+        self.gap = f"{alert.stockout_gap_days:,.0f}"
+        self.quantity = alert.quantity
+        self.cases = alert.cases
+        self.text = listing_alert_text_zh(alert)
+
+
 def _attention_views(
-    priorities: Sequence[RegionPriority], descriptions: dict[str, str]
+    priorities: Sequence[RegionPriority],
+    descriptions: dict[str, str],
+    notes: Optional[dict[tuple[str, str], str]] = None,
 ) -> list[_AttentionView]:
     rows: list[_AttentionView] = []
     for rp in attention_rows(priorities):
         description = descriptions.get(rp.product_id, "")
+        note = (notes or {}).get((rp.product_id, rp.region))
         if rp.transfer_needs_attention:
             assessment = rp.transfer_assessment
             reason = (
@@ -363,7 +487,7 @@ def _attention_views(
                     rp.sku, description, rp.region, "Transfer", rp.transfer_priority,
                     assessment.shortfall, assessment.need_cases,
                     assessment.cover_days,
-                    reason,
+                    f"{reason}；{note}" if note else reason,
                     "R1-retail-cover",
                     rp.sales_rank,
                 )
@@ -380,7 +504,7 @@ def _attention_views(
                     rp.sku, description, rp.region, "Lock", rp.lock_priority,
                     assessment.gap, assessment.need_cases,
                     assessment.cover_days,
-                    reason,
+                    f"{reason}；{note}" if note else reason,
                     "R2-lock-cover",
                     rp.sales_rank,
                 )
@@ -431,6 +555,8 @@ def write_html(
     total_available: int,
     active: int,
     priorities: Sequence[RegionPriority] = (),
+    listing: Sequence[ListingAlert] = (),
+    hints: Sequence[ReleaseHint] = (),
 ) -> Path:
     env = Environment(autoescape=True)
     env.filters["fmt"] = _fmt
@@ -442,12 +568,15 @@ def write_html(
 
     priority_index = index_by_product_region(priorities)
     descriptions = {p.product_id: p.name for p in products}
+    by_id = {p.product_id: p for p in products}
 
     views = [_View(p, by_product.get(p.product_id, [])) for p in products]
     # Most urgent first (P0, then P1, then P2), biggest gap first within a
     # tier — the order someone works the list in, matching the xlsx.
     decision_views = [
-        _DecisionView(d, descriptions, priority_for_decision(d, priority_index))
+        _DecisionView(
+            d, descriptions, priority_for_decision(d, priority_index), by_id.get(d.product_id)
+        )
         for d in sorted(
             decisions,
             key=lambda d: (
@@ -456,7 +585,9 @@ def write_html(
             ),
         )
     ]
-    attention_views = _attention_views(priorities, descriptions)
+    attention_views = _attention_views(
+        priorities, descriptions, cross_region_notes_zh(decisions)
+    )
     shown_action_count = sum(1 for d in decision_views if d.is_default_shown)
     html = template.render(
         generated=datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -464,6 +595,8 @@ def write_html(
         products=views,
         decisions=decision_views,
         attention=attention_views,
+        listing=[_ListingView(a, descriptions) for a in listing],
+        hints=[_HintView(h, descriptions) for h in hints],
         action_products=len(by_product),
         shown_action_count=shown_action_count,
         hidden_action_count=len(decision_views) - shown_action_count,

@@ -17,6 +17,7 @@ from restock_advisor.rules.lock_cover import (
     LockRegion,
     arrival_lookup_candidates,
     blocked_summary,
+    listing_alerts,
     parse_arrival,
 )
 from restock_advisor.wash import warehouse_names, wash_rows
@@ -140,7 +141,7 @@ def test_expected_stock_wins_when_it_lands_inside_the_cover():
     """Coverage of 1,200 lasts ~17 days; a shipment 10 days out carries the lock
     and leaves the saleable stock for the wholesale team."""
     product = make_product(
-        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000},
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 100_000},
     )
     arrivals = {"p1|NJ(Heller)": [arriving(10, 5_000)]}
     nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
@@ -148,18 +149,86 @@ def test_expected_stock_wins_when_it_lands_inside_the_cover():
     assert nj[0].from_warehouse == "NJ(Heller)"
 
 
-def test_expected_stock_is_ignored_when_it_lands_too_late():
+def test_late_expected_stock_waits_behind_on_hand():
+    """Cover is ~17 days; a shipment 40 days out doesn't jump the queue when
+    on-hand stock can cover the gap."""
     product = make_product(
-        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000},
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 100_000},
     )
-    arrivals = {"p1|NJ(Heller)": [arriving(40, 5_000)]}  # cover is ~17 days
-    nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"][0]
-    assert nj.source_pool == "on-hand"
+    arrivals = {"p1|NJ(Heller)": [arriving(40, 5_000)]}
+    nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
+    assert [d.source_pool for d in nj] == ["on-hand"]
+    assert not nj[0].listing_risk
+
+
+def test_late_expected_stock_is_locked_when_on_hand_runs_out():
+    """Gap 3,000 = 125 cases; on-hand covers 20, the late shipment the rest —
+    flagged so the live-stream listing gets adjusted through the stockout."""
+    product = make_product(
+        heller={"retail_saleable": 1200, "wholesale_saleable": 480, "wholesale_expected": 5_000},
+    )
+    arrivals = {
+        "p1|NJ(Heller)": [arriving(40, 5_000, delivery_date="2026-11-15")]
+    }
+    nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
+    assert [(d.source_pool, d.quantity_cases) for d in nj] == [
+        ("on-hand", 20),
+        ("expected-late", 105),
+    ]
+    on_hand, late = nj
+    assert not on_hand.listing_risk
+    assert late.listing_risk
+    assert late.arrival_date == "2026-11-15"
+    assert late.details["arrival_days"] == 40
+    # Cover is 1,200 / 70 ≈ 17.1 days, so ~22.9 days with nothing to sell.
+    assert late.details["stockout_gap_days"] == pytest.approx(40 - 1200 / 70, abs=0.1)
+    assert "live-stream listing" in late.reason
+    assert not late.needs_review
+
+
+# --- already-locked expected stock ------------------------------------------
+
+
+def test_only_the_unlocked_part_of_a_shipment_is_lockable():
+    """A 1,200 shipment with 720 already locked leaves 480 = 20 cases."""
+    product = make_product(
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 480},
+    )
+    arrivals = {"p1|NJ(Heller)": [arriving(5, 1_200, quantity_locked=720)]}
+    nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
+    assert [(d.source_pool, d.quantity_cases) for d in nj] == [
+        ("expected", 20),
+        ("on-hand", 105),
+    ]
+    assert nj[0].details["source_available"] == 480
+
+
+def test_a_fully_locked_shipment_contributes_nothing():
+    product = make_product(
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 0},
+    )
+    arrivals = {"p1|NJ(Heller)": [arriving(5, 1_200, quantity_locked=1_200)]}
+    nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
+    assert {d.source_pool for d in nj} == {"on-hand"}
+
+
+def test_expected_is_capped_at_the_reports_unlocked_figure():
+    """Shipment rows can disagree with the report; the report's unlocked
+    expected wins, and the cap trims the latest shipment first."""
+    product = make_product(
+        heller={"retail_saleable": 1200, "wholesale_saleable": 0, "wholesale_expected": 720},
+    )
+    arrivals = {"p1|NJ(Heller)": [arriving(40, 5_000), arriving(5, 480)]}
+    nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
+    assert [(d.source_pool, d.quantity) for d in nj] == [
+        ("expected", 480),
+        ("expected-late", 240),
+    ]
 
 
 def test_only_shipments_inside_the_window_are_counted():
     product = make_product(
-        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000},
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 100_000},
     )
     arrivals = {"p1|NJ(Heller)": [arriving(10, 480), arriving(40, 50_000)]}
     nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
@@ -169,7 +238,7 @@ def test_only_shipments_inside_the_window_are_counted():
 
 def test_a_shipment_arriving_exactly_on_the_boundary_qualifies():
     product = make_product(
-        heller={"retail_saleable": 1400, "wholesale_saleable": 100_000},
+        heller={"retail_saleable": 1400, "wholesale_saleable": 100_000, "wholesale_expected": 100_000},
     )
     cover_days = 1400 / 70  # 20.0
     arrivals = {"p1|NJ(Heller)": [arriving(cover_days, 5_000)]}
@@ -180,7 +249,7 @@ def test_a_shipment_arriving_exactly_on_the_boundary_qualifies():
 def test_expected_stock_tops_up_from_on_hand_when_short():
     """The preferred pool doesn't have to cover the whole gap."""
     product = make_product(
-        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000},
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 100_000},
     )
     arrivals = {"p1|NJ(Heller)": [arriving(5, 480)]}
     nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
@@ -198,7 +267,7 @@ def test_an_undated_shipment_is_recommended_but_flagged():
     """Rare — 1 of 95 shipments on the last real pull — so it's surfaced for a
     person rather than silently trusted or silently dropped."""
     product = make_product(
-        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000},
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 100_000},
     )
     arrivals = {"p1|NJ(Heller)": [Arrival(quantity=5_000, days_until_delivery=None)]}
     nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"][0]
@@ -209,7 +278,7 @@ def test_an_undated_shipment_is_recommended_but_flagged():
 
 def test_dated_shipments_do_not_inherit_the_review_flag():
     product = make_product(
-        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000},
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 100_000},
     )
     arrivals = {"p1|NJ(Heller)": [arriving(5, 5_000)]}
     nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"][0]
@@ -318,6 +387,18 @@ def test_parse_arrival_treats_an_overdue_shipment_as_arriving_now():
     assert arrival.days_until_delivery == 0
 
 
+def test_parse_arrival_keeps_the_locked_part_separate():
+    arrival = parse_arrival({"quantityExpected": 3072, "quantityLock": 1000})
+    assert arrival.quantity == 3072
+    assert arrival.quantity_locked == 1000
+    assert arrival.unlocked == 2072
+
+
+def test_an_over_locked_shipment_reads_as_nothing_left():
+    """Seen live: 87118-A at Ethel, 24,072 locked against 23,016 expected."""
+    assert parse_arrival({"quantityExpected": 100, "quantityLock": 150}).unlocked == 0
+
+
 def test_parse_arrival_ignores_total_qty():
     """`totalQty` reads 0 on every row despite the portal's grid using it."""
     arrival = parse_arrival({"quantityExpected": 480, "totalQty": 0})
@@ -353,6 +434,36 @@ def test_arrival_candidates_are_limited_to_products_that_need_lock(raw_rows):
     for product_id, warehouse in candidates:
         assert by_id[product_id].warehouses[warehouse].wholesale_expected > 0
     assert len(candidates) < len(products) * len(warehouses)
+
+
+def test_listing_alerts_roll_up_late_locks_per_region():
+    product = make_product(
+        heller={"retail_saleable": 1200, "wholesale_expected": 480},
+        ethel={"wholesale_expected": 5_000},
+    )
+    arrivals = {
+        "p1|NJ(Heller)": [arriving(30, 480, delivery_date="2026-11-05")],
+        "p1|NJ(Ethel)": [arriving(40, 5_000, delivery_date="2026-11-15")],
+    }
+    decisions = evaluate(product, arrivals)
+    for d in decisions:
+        d.sales_rank = 3
+    alerts = listing_alerts(decisions)
+    assert len(alerts) == 1
+    alert = alerts[0]
+    assert alert.region == "NJ"
+    assert alert.warehouses == ("NJ(Heller)", "NJ(Ethel)")
+    # The earliest late arrival ends the stockout, so it sets the dates.
+    assert alert.arrival_date == "2026-11-05"
+    assert alert.stockout_gap_days == pytest.approx(30 - 1200 / 70, abs=0.1)
+    assert alert.stockout_date == "2026-10-23"  # 11-05 minus ~13 days
+    assert alert.cases == 125
+    assert alert.sales_rank == 3
+
+
+def test_listing_alerts_ignore_decisions_without_late_stock():
+    product = make_product(heller={"retail_saleable": 1200, "wholesale_saleable": 100_000})
+    assert listing_alerts(evaluate(product)) == []
 
 
 def test_blocked_summary_separates_the_reasons(raw_rows):

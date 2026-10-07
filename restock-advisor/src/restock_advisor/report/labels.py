@@ -16,7 +16,20 @@ from restock_advisor.rules.lock_cover import ACTION as LOCK_STOCK
 from restock_advisor.rules.lock_cover import (
     BLOCKED_NOTHING_LOCKABLE,
     POOL_EXPECTED,
+    POOL_EXPECTED_LATE,
     POOL_ON_HAND,
+    ListingAlert,
+    stockout_date,
+)
+from restock_advisor import velocity
+from restock_advisor.rules.cross_region import ACTION as CROSS_REGION
+from restock_advisor.rules.cross_region import LANES
+from restock_advisor.rules.release import ACTION as RELEASE_LOCK
+from restock_advisor.rules.release import (
+    HINT_DATA,
+    HINT_DELISTED,
+    HINT_PRODUCTION,
+    ReleaseHint,
 )
 from restock_advisor.rules.retail_cover import ACTION as REPLENISH_RETAIL
 from restock_advisor.rules.retail_cover import BLOCKED_NO_LOCK
@@ -31,10 +44,88 @@ SITE_ZH = {
 POOL_ZH = {
     POOL_ON_HAND: "现货锁定",
     POOL_EXPECTED: "期货锁定",
+    # Same ERP operation as an in-time shipment — the lateness is a warning
+    # for the live-stream team (`listing_alert_zh`), not a different action.
+    POOL_EXPECTED_LATE: "期货锁定",
 }
 
 #: Moving stock that is already locked into the e-commerce pool.
 TRANSFER_ZH = "锁定库存转电商仓"
+
+#: Handing locked stock back to wholesale (R3).
+RELEASE_ZH = "锁定库存释放"
+
+STATUS_ZH = {
+    velocity.NORMAL: "正常",
+    velocity.DELISTED: "疑似下架",
+    velocity.SLOWING: "动销变慢",
+    velocity.SURGING: "新品/放量",
+}
+
+BASIS_ZH = {
+    velocity.BASIS_AVG7: "7日日均",
+    velocity.BASIS_RECENT: "近两天日均",
+    velocity.BASIS_LAST_DAY: "最近一天",
+    velocity.BASIS_NONE: "不计需求",
+}
+
+
+def status_zh(product) -> str:
+    v = product.velocity
+    return STATUS_ZH.get(v.status, v.status) if v else ""
+
+
+def basis_zh(product) -> str:
+    v = product.velocity
+    return BASIS_ZH.get(v.basis, v.basis) if v else ""
+
+
+def hint_type_zh(hint: ReleaseHint) -> str:
+    return {
+        HINT_PRODUCTION: "增加生产单",
+        HINT_DELISTED: "疑似下架",
+        HINT_DATA: "数据异常",
+    }.get(hint.kind, hint.kind)
+
+
+def hint_text_zh(hint: ReleaseHint) -> str:
+    if hint.kind == HINT_PRODUCTION:
+        return (
+            f"批发已无可售库存（现货+期货），已建议释放 {hint.suggested_release:,.0f} 件，"
+            "请增加生产单"
+        )
+    if hint.kind == HINT_DELISTED:
+        return (
+            f"疑似下架，已锁定 {hint.locked:,.0f} 件，"
+            f"建议释放 {hint.suggested_release:,.0f} 件（请确认后操作）"
+        )
+    if hint.kind == HINT_DATA:
+        return (
+            f"{hint.region} 期货锁定超过在途量 {hint.overlocked:,.0f} 件"
+            f"（批发仓预期可售为 −{hint.overlocked:,.0f}），工具已按 0 计算；"
+            "可能是货已到仓但锁未转到现货，请核对运输单"
+        )
+    return ""
+
+
+def cross_region_notes_zh(decisions) -> dict[tuple[str, str], str]:
+    """{(product_id, dest region): "已建议美东调美西 N 箱"} — for the Attention
+    row of a destination that R2 couldn't help but R4 did."""
+    cases: dict[tuple[str, str, str], int] = {}
+    for d in decisions:
+        if d.action == CROSS_REGION:
+            key = (d.product_id, d.to_warehouse or "", _lane_label(d))
+            cases[key] = cases.get(key, 0) + (d.quantity_cases or 0)
+    return {
+        (pid, region): f"已建议{label} {n:,} 箱"
+        for (pid, region, label), n in cases.items()
+    }
+
+
+def _lane_label(decision: Decision) -> str:
+    lane = next((l for l in LANES if l.dest == decision.to_warehouse), None)
+    return lane.label if lane else ""
+
 
 #: Why R1/R2 found a real gap but produced no decision — the Attention sheet
 #: shows this next to the gap so a reader knows to chase procurement (nothing
@@ -61,6 +152,35 @@ def px_reason_zh(cases: int) -> str:
     return f"{moved}，但源头总量不足一周需求，即使全部提出/锁定也无济于事（PX）"
 
 
+def _md(iso: str) -> str:
+    """"2026-11-15" -> "11-15"; anything unparseable passes through."""
+    return iso[5:10] if len(iso) >= 10 else iso
+
+
+def listing_alert_zh(decision: Decision) -> str:
+    """The live-stream warning for a lock on late expected stock, or "".
+
+    E-commerce runs out before the shipment lands, so whoever runs the
+    live-stream needs to pull or adjust the listing for that window.
+    """
+    if not decision.listing_risk:
+        return ""
+    gap = decision.details.get("stockout_gap_days")
+    arrival = decision.arrival_date or ""
+    if not arrival or gap is None:
+        return "期货晚于现有覆盖到货，请调整直播间 listing"
+    stockout = stockout_date(arrival, gap)
+    return f"期货 {_md(arrival)} 到货，预计 {_md(stockout)} 起断货约 {gap:,.0f} 天，请调整直播间 listing"
+
+
+def listing_alert_text_zh(alert: ListingAlert) -> str:
+    """Same warning, for one rolled-up `ListingAlert` row."""
+    return (
+        f"预计 {_md(alert.stockout_date)} 起断货约 {alert.stockout_gap_days:,.0f} 天，"
+        f"期货 {_md(alert.arrival_date)} 到货，请调整直播间 listing"
+    )
+
+
 def chinese_action(decision: Decision) -> str:
     """The operation's Chinese name, or "" when the combination isn't mapped.
 
@@ -76,5 +196,11 @@ def chinese_action(decision: Decision) -> str:
     if decision.action == LOCK_STOCK:
         pool = POOL_ZH.get(decision.source_pool or "")
         return f"{site}{pool}" if pool else ""
+
+    if decision.action == RELEASE_LOCK:
+        return f"{site}{RELEASE_ZH}"
+
+    if decision.action == CROSS_REGION:
+        return _lane_label(decision)
 
     return ""

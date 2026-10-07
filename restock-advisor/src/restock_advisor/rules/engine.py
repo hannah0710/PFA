@@ -1,8 +1,8 @@
 """Runs the registered playbook rules over a ranked product set.
 
-No rules are registered yet — the playbook that defines them hasn't been
-supplied. Until then `run()` returns nothing and the workbook's Actions sheet
-says so rather than looking like an all-clear.
+Rules register themselves when `restock_advisor.rules` is imported. With none
+registered, `run()` returns nothing and the workbook's Actions sheet says so
+rather than looking like an all-clear.
 """
 
 from typing import Iterable, Sequence
@@ -10,7 +10,7 @@ from typing import Iterable, Sequence
 from restock_advisor.models import Decision, ProductRow
 from restock_advisor.rules.base import Rule, RuleContext
 
-#: Populated as playbook rules are written. Order doesn't matter here; `run`
+#: Populated by `restock_advisor.rules`. Order doesn't matter here; `run`
 #: sorts by priority.
 REGISTRY: list[Rule] = []
 
@@ -24,12 +24,14 @@ def build_context(
     products: Sequence[ProductRow],
     warehouses: Sequence[str],
     expected_arrivals: dict | None = None,
+    uncommitted_wholesale: dict | None = None,
 ) -> RuleContext:
     return RuleContext(
         warehouses=list(warehouses),
         products=list(products),
         ranks={p.product_id: i for i, p in enumerate(products, start=1)},
         expected_arrivals=expected_arrivals or {},
+        uncommitted_wholesale=uncommitted_wholesale,
     )
 
 
@@ -38,6 +40,7 @@ def run(
     warehouses: Sequence[str],
     rules: Iterable[Rule] | None = None,
     expected_arrivals: dict | None = None,
+    uncommitted_wholesale: dict | None = None,
 ) -> list[Decision]:
     """Apply every rule to every product, in priority order."""
     active = sorted(
@@ -46,7 +49,7 @@ def run(
     if not active:
         return []
 
-    context = build_context(products, warehouses, expected_arrivals)
+    context = build_context(products, warehouses, expected_arrivals, uncommitted_wholesale)
     decisions: list[Decision] = []
     for rule in active:
         for product in products:

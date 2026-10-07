@@ -44,6 +44,7 @@ _TEXT_FIELDS = {
     "category",
     "image_path",
     "upc",
+    "wholesale_product_id",
     "stockout_date_7d",
     "stockout_date_30d",
 }
@@ -61,6 +62,7 @@ _ROW_FIELDS = {
     "caseWeight": "case_weight",
     "caseVolume": "case_volume",
     "upc": "upc",
+    "wholesaleProductId": "wholesale_product_id",
     "quantityWaitConfirm": "qty_wait_confirm",
     "quantitySaleToday": "sales_today",
     "quantitySalePast1": "sales_past_1d",
@@ -106,6 +108,13 @@ def wash_warehouse(entry: dict, soldout_names: set[str]) -> WarehouseStock:
     )
     for api_field, our_field in _WAREHOUSE_FIELDS.items():
         setattr(stock, our_field, _num(entry.get(api_field)))
+    # Negative unlocked expected = locked beyond what's inbound (seen on 60118-A
+    # at CA: -312 against 552 locked). Nothing is available there, and a
+    # negative would drag "wholesale saleable + expected" under zero — reading
+    # 12 cases on hand as "wholesale is out". Treated as 0; the gap is kept.
+    if stock.wholesale_expected < 0:
+        stock.wholesale_expected_overlocked = -stock.wholesale_expected
+        stock.wholesale_expected = 0.0
     return stock
 
 
@@ -160,6 +169,22 @@ def wash_rows(rows: Iterable[dict]) -> list[ProductRow]:
             product.duplicate_sku = True
 
     return washed
+
+
+#: Jewelry is outside this tool's remit entirely — no ranking, no rules.
+JEWELRY_CATEGORY = "Jewelry"
+
+
+def is_jewelry_row(row: dict) -> bool:
+    """Raw-API-row version, for filtering before a pull is washed."""
+    return _text(row.get("categoryEnglishName")).strip() == JEWELRY_CATEGORY
+
+
+def exclude_jewelry(products: Iterable[ProductRow]) -> tuple[list[ProductRow], int]:
+    """(products without jewelry, how many were dropped)."""
+    products = list(products)
+    kept = [p for p in products if p.category.strip() != JEWELRY_CATEGORY]
+    return kept, len(products) - len(kept)
 
 
 def warehouse_names(products: Iterable[ProductRow]) -> list[str]:
