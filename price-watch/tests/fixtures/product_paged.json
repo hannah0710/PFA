@@ -1,0 +1,37 @@
+{
+  "total": 4,
+  "rows": [
+    {
+      "id": "dbbdd74e-99b7-422a-b8ed-14e65a0947ff", "number": "61320", "name": "样品一", "englishName": "Sample One",
+      "categoryName": "香水", "categoryEnglishName": "Perfume", "saleCurrencyCode": "$",
+      "salePrice": 1.19, "saleMinPrice": 0.72, "specialPrice": 0, "costPrice": 0.6, "enabled": true,
+      "prices": [
+        {"customerCategoryType": 2, "customerCategoryTypeName": "", "casePrice": 0.75, "innerPackPrice": 0, "piecePrice": 0, "suggestRetailPrice": 0, "updateTime": null, "operatorId": null},
+        {"customerCategoryType": 3, "customerCategoryTypeName": "", "casePrice": 0.72, "innerPackPrice": 0, "piecePrice": 0, "suggestRetailPrice": 0, "updateTime": null, "operatorId": null},
+        {"customerCategoryType": 1, "customerCategoryTypeName": "", "casePrice": 0.85, "innerPackPrice": 0.85, "piecePrice": 0, "suggestRetailPrice": 1.99, "updateTime": null, "operatorId": null}
+      ]
+    },
+    {
+      "id": "11111111-1111-1111-1111-111111111111", "number": "89249", "name": "样品二", "englishName": "Sample Two",
+      "categoryName": "香水", "categoryEnglishName": "Perfume", "saleCurrencyCode": "$",
+      "salePrice": 2.99, "saleMinPrice": 1.95, "specialPrice": 0, "costPrice": 1.5, "enabled": true,
+      "prices": [
+        {"customerCategoryType": 1, "customerCategoryTypeName": "", "casePrice": 2.5, "innerPackPrice": 2.4, "piecePrice": 0, "suggestRetailPrice": 4.99, "updateTime": "2026-10-05T21:12:37.700+08:00", "operatorId": "op-b"},
+        {"customerCategoryType": 2, "customerCategoryTypeName": "", "casePrice": 2.05, "innerPackPrice": 0, "piecePrice": 0, "suggestRetailPrice": 0, "updateTime": "2026-09-09T21:54:21.670+08:00", "operatorId": "op-a"},
+        {"customerCategoryType": 3, "customerCategoryTypeName": "", "casePrice": 1.95, "innerPackPrice": 0, "piecePrice": 0, "suggestRetailPrice": 0, "updateTime": "2026-09-09T21:54:21.670+08:00", "operatorId": "op-a"}
+      ]
+    },
+    {
+      "id": "22222222-2222-2222-2222-222222222222", "number": "NOPRICE", "name": "未定价", "englishName": "",
+      "categoryName": "其他", "categoryEnglishName": "", "saleCurrencyCode": "$",
+      "salePrice": 0, "saleMinPrice": 0, "specialPrice": 0, "costPrice": 0, "enabled": true,
+      "prices": []
+    },
+    {
+      "id": "33333333-3333-3333-3333-333333333333", "number": "61320", "name": "重复行", "englishName": "Duplicate",
+      "categoryName": "香水", "categoryEnglishName": "Perfume", "saleCurrencyCode": "$",
+      "salePrice": 9, "enabled": true,
+      "prices": [{"customerCategoryType": 2, "casePrice": 9}]
+    }
+  ]
+}
