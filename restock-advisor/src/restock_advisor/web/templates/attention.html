@@ -36,7 +36,7 @@
 <div class="scroll"><table>
   <thead><tr><th>商品</th><th>区域</th><th>类型</th><th>优先级</th><th class="num">排名</th><th class="num">缺口（件）</th><th class="num">覆盖天数</th><th>原因</th></tr></thead>
   <tbody>{% for a in gaps %}
-    <tr><td><span class="sku">{{ a.sku }}</span><span class="desc">{{ a.description }}</span></td><td>{{ a.region }}</td>
+    <tr><td><span class="sku">{{ code(a.sku) }}</span><span class="desc">{{ a.description }}</span></td><td>{{ a.region }}</td>
         <td>{{ '转电商仓' if a.type == 'Transfer' else '锁货' }}</td><td>{{ tier(a.priority) }}</td>
         <td class="num">{{ fmt(a.sales_rank) }}</td><td class="num">{{ fmt(a.gap) }}</td><td class="num">{{ a.cover_days }}</td>
         <td style="min-width:240px">{{ a.reason }}</td></tr>

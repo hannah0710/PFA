@@ -27,6 +27,7 @@ from restock_advisor.rules.cross_region import LANES
 from restock_advisor.rules.release import ACTION as RELEASE_LOCK
 from restock_advisor.rules.release import (
     HINT_DATA,
+    HINT_EXPECTED,
     HINT_DELISTED,
     HINT_PRODUCTION,
     ReleaseHint,
@@ -91,7 +92,9 @@ def region_zh(region: str) -> str:
 def hint_region_zh(hint: ReleaseHint) -> str:
     """A hint's region for display: regions in Chinese; a data-anomaly hint
     names a warehouse, shown as is."""
-    return hint.region if hint.kind == HINT_DATA else region_zh(hint.region)
+    if hint.kind in (HINT_DATA, HINT_EXPECTED):
+        return hint.region  # a warehouse, not a region
+    return region_zh(hint.region)
 
 
 def hint_type_zh(hint: ReleaseHint) -> str:
@@ -99,6 +102,7 @@ def hint_type_zh(hint: ReleaseHint) -> str:
         HINT_PRODUCTION: "增加生产单",
         HINT_DELISTED: "疑似下架",
         HINT_DATA: "数据异常",
+        HINT_EXPECTED: "期货异常",
     }.get(hint.kind, hint.kind)
 
 
@@ -118,6 +122,13 @@ def hint_text_zh(hint: ReleaseHint) -> str:
             f"疑似下架，已锁定 {hint.locked:,.0f} 件{split}，"
             f"建议释放 {hint.suggested_release:,.0f} 件（请确认后操作）"
         )
+    if hint.kind == HINT_EXPECTED:
+        parts = []
+        for order, delivered, overdue, status, unlocked in hint.shipments:
+            when = f"预计 {_md(delivered)} 到货" if delivered else "无到货日期"
+            late = f"，已逾期 {overdue:,.0f} 天" if overdue else ""
+            parts.append(f"运单 {order} {when}{late}，状态 {status}，未锁 {unlocked:,.0f} 件")
+        return "；".join(parts) + "。本次不参与锁定，请核对"
     if hint.kind == HINT_DATA:
         return (
             f"{hint.region} 期货锁定超过在途量 {hint.overlocked:,.0f} 件"

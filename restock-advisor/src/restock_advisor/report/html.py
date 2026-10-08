@@ -8,6 +8,7 @@ from jinja2 import Environment
 from markupsafe import Markup
 
 from restock_advisor.models import Decision, ProductRow
+from restock_advisor.products import display_code
 from restock_advisor.report.labels import (
     basis_zh,
     blocked_reason_zh,
@@ -145,7 +146,7 @@ _TEMPLATE = """<!doctype html>
     {% if decisions %}
     <div class="scroll"><table>
       <thead><tr>
-        <th>SKU</th><th>Description</th><th>Action</th><th>操作类型</th><th>Priority</th><th class="num">Sales Rank</th><th>状态</th><th>From</th><th>To</th>
+        <th>货号</th><th>Description</th><th>Action</th><th>操作类型</th><th>Priority</th><th class="num">Sales Rank</th><th>状态</th><th>From</th><th>To</th>
         <th class="num">Order Qty</th><th class="num">Cases</th><th>Against</th>
         <th class="num">Source</th><th class="num">Unfilled</th>
         <th class="num">Cover</th><th class="num">Required</th><th>直播提示</th><th>Why</th>
@@ -186,7 +187,7 @@ _TEMPLATE = """<!doctype html>
     {% if attention %}
     <div class="scroll"><table>
       <thead><tr>
-        <th>SKU</th><th>Description</th><th>Region</th><th>Type</th><th>Priority</th>
+        <th>货号</th><th>Description</th><th>Region</th><th>Type</th><th>Priority</th>
         <th class="num">Sales Rank</th>
         <th class="num">Gap (pcs)</th><th class="num">Gap (cases)</th>
         <th class="num">Cover</th><th>Reason</th><th>Rule</th>
@@ -219,7 +220,7 @@ _TEMPLATE = """<!doctype html>
     {% if listing %}
     <div class="scroll"><table>
       <thead><tr>
-        <th>SKU</th><th>Description</th><th class="num">Sales Rank</th><th>Region</th><th>From</th>
+        <th>货号</th><th>Description</th><th class="num">Sales Rank</th><th>Region</th><th>From</th>
         <th class="num">Cover</th><th>预计断货日</th><th>期货到货日</th>
         <th class="num">断货天数</th><th class="num">锁定 (pcs)</th><th class="num">Cases</th>
         <th>直播提示</th>
@@ -253,7 +254,7 @@ _TEMPLATE = """<!doctype html>
     {% if hints %}
     <div class="scroll"><table>
       <thead><tr>
-        <th>类型</th><th>SKU</th><th>Description</th><th class="num">Sales Rank</th><th>Region</th>
+        <th>类型</th><th>货号</th><th>Description</th><th class="num">Sales Rank</th><th>Region</th>
         <th class="num">已锁定</th><th class="num">建议释放</th><th>提示</th>
       </tr></thead>
       <tbody>
@@ -291,7 +292,7 @@ _TEMPLATE = """<!doctype html>
           <td class="num">{{ loop.index }}</td>
           <td>{% if p.thumb %}<img class="thumb" src="{{ p.thumb }}" alt="" loading="lazy">{% endif %}</td>
           <td>
-            <span class="sku">{{ p.sku }}</span>
+            <span class="sku">{{ p.sku }}</span>{% if p.retail_sku != p.sku %}<span class="desc">{{ p.retail_sku }}</span>{% endif %}
             <span class="desc">{{ p.name }}</span>
             {% if p.soldout %}<span class="soldout">sold out: {{ p.soldout }}</span>{% endif %}
             {% if p.shortfalls %}<span class="badge">{{ p.shortfalls }}</span>{% endif %}
@@ -322,6 +323,7 @@ class _View:
     def __init__(self, product: ProductRow, decisions: Sequence[Decision] = ()):
         self._p = product
         self.sku = product.sku
+        self.retail_sku = product.sku
         self.name = product.name
         self.category = product.category
         self.sales_past_7d = product.sales_past_7d
@@ -558,6 +560,7 @@ def write_html(
     priorities: Sequence[RegionPriority] = (),
     listing: Sequence[ListingAlert] = (),
     hints: Sequence[ReleaseHint] = (),
+    codes: Optional[dict] = None,
 ) -> Path:
     env = Environment(autoescape=True)
     env.filters["fmt"] = _fmt
@@ -590,14 +593,19 @@ def write_html(
         priorities, descriptions, cross_region_notes_zh(decisions)
     )
     shown_action_count = sum(1 for d in decision_views if d.is_default_shown)
+    listing_views = [_ListingView(a, descriptions) for a in listing]
+    hint_views = [_HintView(h, descriptions) for h in hints]
+    # People work in 货号 (the wholesale number), not the retail SKU.
+    for view in [*views, *decision_views, *attention_views, *listing_views, *hint_views]:
+        view.sku = display_code(view.sku, codes)
     html = template.render(
         generated=datetime.now().strftime("%Y-%m-%d %H:%M"),
         source=source,
         products=views,
         decisions=decision_views,
         attention=attention_views,
-        listing=[_ListingView(a, descriptions) for a in listing],
-        hints=[_HintView(h, descriptions) for h in hints],
+        listing=listing_views,
+        hints=hint_views,
         action_products=len(by_product),
         shown_action_count=shown_action_count,
         hidden_action_count=len(decision_views) - shown_action_count,

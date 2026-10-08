@@ -39,6 +39,7 @@ from restock_advisor.report.labels import (
 )
 from restock_advisor.rules.priority import P0, P1, RANK, priority_for_decision
 from restock_advisor.settings import Settings
+from restock_advisor.products import display_code
 from restock_advisor.wash import thumbnail_url
 
 HERE = Path(__file__).parent
@@ -271,6 +272,7 @@ def create_app(out_dir: Path = config.OUT_DIR, settings_path: Optional[Path] = N
         url = _url_builder(day, all, only_boss, tabs_on, whs_on)
         known = dict(WAREHOUSES)
         return page(request, "actions.html", day=day, v=v, s=s, rows=shown,
+                    code=lambda sku: display_code(sku, v.result.codes),
                     all=all, only_boss=only_boss, hidden=hidden, url=url,
                     picked_names="、".join(known[c] for c in whs_on),
                     tab_pills=_pills(url, "tab", "全部操作",
@@ -293,6 +295,7 @@ def create_app(out_dir: Path = config.OUT_DIR, settings_path: Optional[Path] = N
         preview = boss.merge(v.result.decisions, parsed, v.result.ranked)
         boss_rows = [x for x in preview if x.source != boss.SOURCE_SYSTEM]
         return page(request, "boss_preview.html", day=day, text=text, parsed=parsed,
+                    code=lambda sku: display_code(sku, v.result.codes),
                     boss_rows=boss_rows, op_zh=boss.OPERATION_ZH)
 
     @app.get("/attention", response_class=HTMLResponse)
@@ -304,12 +307,12 @@ def create_app(out_dir: Path = config.OUT_DIR, settings_path: Optional[Path] = N
         descriptions = {p.product_id: p.name for p in v.result.ranked}
         gaps = _attention_views(v.result.priorities, descriptions, cross_region_notes_zh(v.decisions))
         hints = [
-            {"type": hint_type_zh(h), "sku": h.sku, "name": descriptions.get(h.product_id, ""),
+            {"type": hint_type_zh(h), "sku": display_code(h.sku, v.result.codes), "name": descriptions.get(h.product_id, ""),
              "region": hint_region_zh(h), "rank": h.sales_rank, "text": hint_text_zh(h)}
             for h in v.result.hints
         ]
         listing = [
-            {"sku": a.sku, "name": descriptions.get(a.product_id, ""), "region": a.region,
+            {"sku": display_code(a.sku, v.result.codes), "name": descriptions.get(a.product_id, ""), "region": a.region,
              "rank": a.sales_rank, "text": listing_alert_text_zh(a)}
             for a in v.result.listing
         ]
@@ -319,6 +322,7 @@ def create_app(out_dir: Path = config.OUT_DIR, settings_path: Optional[Path] = N
         if gaps:
             kinds["缺口无法解决（PX / 无货可调）"] = len(gaps)
         return page(request, "attention.html", day=day, v=v, gaps=gaps, hints=hints,
+                    code=lambda sku: display_code(sku, v.result.codes),
                     listing=listing, kinds=kinds, kind=kind)
 
     @app.get("/settings", response_class=HTMLResponse)
@@ -495,7 +499,8 @@ def _diff(before: pipeline.RunResult, after: pipeline.RunResult) -> list[dict]:
     for key, label, action in TABS:
         b = [d for d in before.decisions if d.action == action]
         a = [d for d in after.decisions if d.action == action]
-        bs, as_ = {d.sku for d in b}, {d.sku for d in a}
+        bs = {display_code(d.sku, before.codes) for d in b}
+        as_ = {display_code(d.sku, after.codes) for d in a}
         out.append({
             "label": label,
             "count": (len(b), len(a)),

@@ -78,8 +78,13 @@ CLI reads the same file. Each computed day snapshots the settings it used to
 lines flagged), then saved to `out/<date>/boss.txt` and merged over the
 system: same SKU + warehouse + operation → the request's quantity; opposite
 direction (release vs lock/transfer) → the system's is dropped; extra lines added.
-SKUs match on the base number (`89156` → `89156-A`, `88873` → the flavour
-family, `87643` → the bundle).
+Every external line is **P0** (‼️ only marks the reason 紧急).
+Codes match as people write them: the wholesale (ERP) number first, via the
+product master (`24051-12` → retail `24051-B`; `88873` → the whole flavour
+family), then the retail SKU as written, then retail SKUs starting with it
+(`89156` → `89156-A`, `87643` → the bundle). A code matching several unrelated
+products is flagged (请写全) instead of guessed. Headers accept the usual
+wordings for 锁定库存转电商仓 (调拨电商仓 / 调电商仓 / 转电商 …).
 
 `pipeline.py` holds the run itself (fetch / load / compute), shared by the CLI
 and the web UI.
@@ -157,6 +162,16 @@ Products in the `Jewelry` category (饰品; SKUs all start `WA`) are dropped rig
 after washing — before ranking, velocity and every rule — so they never appear
 in any sheet and don't count toward `--top N` (`fetch_top` keeps paging until it
 has N non-jewelry products). Run Info records how many were dropped.
+
+## 货号 instead of the retail SKU
+
+Every sheet, the HTML report and the web pages show the 货号 — the wholesale
+(ERP) number people work in — rather than the retail SKU: `24050-12-A` shows as
+`24050-12`, `24051-B` as `24051-12`, `60393-4-COLOR_MIXING` as `60393`. The
+number comes from the product master (`number`); for a SKU the master doesn't
+know, `products.item_code` drops a trailing `-A`/`-B`, the bundle suffix and
+any lettered parts. Actions and Top Sellers keep the retail SKU in an extra
+「电商 SKU」 column. Rules still run on retail SKUs; only the display changes.
 
 ## Same product, two SKUs
 
@@ -371,6 +386,19 @@ raised.
 fully locked, and the rule used to count it as lockable all over again. Only the
 remainder counts now, and the warehouse total can't exceed the report's own
 unlocked "Wholesale Expected Qty".
+
+**Shipments that can't be locked are left out.** A shipment with status
+Receiving (25, spelled "Receiveing" by the portal), or more than 15 days past
+its delivery date (setting `expected_max_overdue_days`), isn't lockable:
+`pipeline.compute` marks it (`lock_cover.mark_unreliable`), takes its unlocked
+quantity out of `wholesale_expected` so every rule sees only lockable expected
+stock, and lists it on the 提示 sheet as 期货异常 (2026-10-08: 39006-A was
+locking a shipment due 02-19 — 231 days late — instead of its on-hand stock).
+
+**One expected lock per SKU and warehouse.** On-time and late shipments are
+separate pools inside R2, but the ERP allocates a lock across shipments
+itself, so `pipeline.merge_expected_locks` sums them into one row; a late part
+keeps the row's listing alert and is named in the reason.
 
 **Late expected stock is a last resort, with a listing alert.** A shipment that
 lands after current cover runs out is still worth locking once on-hand stock

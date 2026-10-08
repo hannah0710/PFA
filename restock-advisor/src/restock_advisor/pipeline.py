@@ -16,7 +16,7 @@ from typing import Callable, Optional
 from restock_advisor import config, orders, same_product, units, velocity
 from restock_advisor.models import Decision, ProductRow
 from restock_advisor.products import attach as attach_master
-from restock_advisor.products import parse_products
+from restock_advisor.products import item_code, parse_products
 from restock_advisor.products import slim as slim_products
 from restock_advisor.rank import active_count, top_n
 from restock_advisor.report.workbook import build_manifest
@@ -331,6 +331,8 @@ class RunResult:
     action_tiers: Counter
     attention_tiers: Counter
     top: Optional[int] = None
+    #: Retail SKU → 货号 (wholesale number), for display — see products.item_code.
+    codes: dict[str, str] = field(default_factory=dict)
     #: Things a person should know about this run (data gaps, warnings).
     notes: list[str] = field(default_factory=list)
 
@@ -411,6 +413,8 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
     else:
         notes.append("没有商品主数据（raw/products.json），本次不做异地调拨")
 
+    # 货号 for every retail SKU, before same-product rows are merged.
+    codes = {p.sku: item_code(p.sku, p.wholesale_number) for p in products}
     products, members_of, merge_problems = same_product.merge(products)
     notes.extend(merge_problems)
     day_mode = velocity.apply(products, ruleset.thresholds)
@@ -421,6 +425,11 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
         {k: [lock_cover.parse_arrival(r) for r in v] for k, v in raw.arrivals.items()},
         members_of,
     )
+    # Shipments being received or long overdue aren't lockable: flag them, and
+    # take them out of each warehouse's expected stock so every rule (R2, PX,
+    # release 2a, cross-region) sees only expected stock that can be locked.
+    arrivals = lock_cover.mark_unreliable(arrivals, settings.expected_max_overdue_days)
+    _set_aside_unreliable(products, arrivals)
     uncommitted: Optional[dict[str, float]] = None
     verdicts: Counter = Counter()
     if raw.orders is None:
@@ -439,6 +448,10 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
         ),
         fams,
     )
+    # Listing alerts read the late-shipment detail before expected locks at one
+    # warehouse are folded into one row (the ERP allocates to shipments itself).
+    listing = lock_cover.listing_alerts(all_decisions)
+    all_decisions = merge_expected_locks(all_decisions)
     skipped = {
         "replenish": retail_blocked_summary(rule_products, warehouses, ruleset.retail),
         "lock": lock_cover.blocked_summary(rule_products, warehouses, arrivals, ruleset.lock),
@@ -456,12 +469,13 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
     decisions = same_product.split_decisions(
         decisions, members_of, lambda d: priority_for_decision(d, index)
     )
-    listing = lock_cover.listing_alerts(all_decisions)
+    ranks = {p.product_id: i for i, p in enumerate(ranked, start=1)}
     hints = units.dedupe_hints(
         release.release_hints(
             rule_products, warehouses, expected_arrivals=arrivals,
             uncommitted_wholesale=uncommitted, rule=ruleset.release,
-        ),
+        )
+        + release.expected_hints(ranked, arrivals, ranks),
         fams,
     )
     return RunResult(
@@ -484,8 +498,83 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
         action_tiers=decision_tier_counts(decisions, index),
         attention_tiers=attention_tier_counts(priorities),
         top=top,
+        codes=codes,
         notes=notes,
     )
+
+
+def _set_aside_unreliable(products: list[ProductRow], arrivals: dict) -> None:
+    """Move unreliable shipments' unlocked stock out of `wholesale_expected`
+    into `wholesale_expected_unreliable`, per product and warehouse."""
+    for p in products:
+        for name, stock in p.warehouses.items():
+            bad = sum(
+                a.unlocked for a in arrivals.get(f"{p.product_id}|{name}", []) if a.unreliable
+            )
+            if bad > 0:
+                moved = min(bad, stock.wholesale_expected)
+                stock.wholesale_expected -= moved
+                stock.wholesale_expected_unreliable = moved
+
+
+def merge_expected_locks(decisions: list[Decision]) -> list[Decision]:
+    """One expected-stock lock per SKU and warehouse.
+
+    R2 draws on-time and late shipments as separate pools; the ERP allocates a
+    lock across shipments itself, so the rows are summed. A late part keeps the
+    merged row's listing alert and is spelled out in the reason.
+    """
+    from restock_advisor.rules.lock_cover import ACTION as LOCK_STOCK
+    from restock_advisor.rules.lock_cover import POOL_EXPECTED, POOL_EXPECTED_LATE
+
+    groups: dict[tuple, list[Decision]] = {}
+    order: list = []
+    for d in decisions:
+        if d.action == LOCK_STOCK and d.source_pool in (POOL_EXPECTED, POOL_EXPECTED_LATE):
+            key = (d.product_id, d.sku, d.from_warehouse, d.to_warehouse)
+            if key not in groups:
+                groups[key] = []
+                order.append(("group", key))
+            groups[key].append(d)
+        else:
+            order.append(("one", d))
+
+    out: list[Decision] = []
+    for kind, item in order:
+        if kind == "one":
+            out.append(item)
+            continue
+        rows = groups[item]
+        if len(rows) == 1:
+            out.append(rows[0])
+            continue
+        late = [d for d in rows if d.listing_risk]
+        first = rows[0]
+        late_pcs = sum(d.quantity or 0 for d in late)
+        reason = first.reason
+        if late:
+            reason += f" — 其中晚到 {late_pcs:,.0f} 件（{late[0].arrival_date} 到）"
+        tiers = [d.priority for d in rows if d.priority]
+        out.append(
+            first.model_copy(
+                update={
+                    "quantity": sum(d.quantity or 0 for d in rows),
+                    "quantity_cases": sum(d.quantity_cases or 0 for d in rows),
+                    "source_pool": POOL_EXPECTED,
+                    "listing_risk": bool(late),
+                    "arrival_date": late[0].arrival_date if late else None,
+                    "needs_review": any(d.needs_review for d in rows),
+                    "priority": min(tiers) if tiers else None,
+                    "reason": reason,
+                    "details": {
+                        **first.details,
+                        **(late[0].details if late else {}),
+                        "source_available": sum(d.details.get("source_available", 0) for d in rows),
+                    },
+                }
+            )
+        )
+    return out
 
 
 def write_reports(result: RunResult, run_dir: Path) -> tuple[Path, Path]:
@@ -495,11 +584,12 @@ def write_reports(result: RunResult, run_dir: Path) -> tuple[Path, Path]:
     xlsx = write_workbook(
         run_dir / "decisions.xlsx", result.ranked, result.warehouses, result.decisions,
         result.manifest(), result.priorities, result.listing, result.hints,
+        codes=result.codes,
     )
     html = write_html(
         run_dir / "report.html", result.ranked, result.decisions,
         source=result.raw.source, total_available=result.raw.total,
         active=active_count(result.ranked), priorities=result.priorities,
-        listing=result.listing, hints=result.hints,
+        listing=result.listing, hints=result.hints, codes=result.codes,
     )
     return xlsx, html

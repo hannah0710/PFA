@@ -50,6 +50,10 @@ class WarehouseStock(BaseModel):
     #: wholesale customers together) than is actually inbound. Washed to 0 in
     #: `wholesale_expected`; kept here so the run can flag it for a person.
     wholesale_expected_overlocked: float = 0
+    #: Unlocked expected stock on shipments that aren't lockable (status
+    #: Receiving, or long overdue) — taken out of `wholesale_expected` before
+    #: the rules run, kept here for the hint. See lock_cover.is_unreliable.
+    wholesale_expected_unreliable: float = 0
 
     @property
     def locked_local_incl_pending(self) -> float:
@@ -119,6 +123,9 @@ class ProductRow(BaseModel):
     #: The product master row behind this retail product — joins to
     #: biz.pfa.com/product/manage, where `origin`/`brand` come from.
     wholesale_product_id: str = ""
+    #: The wholesale (ERP) product number, e.g. "24051-12" for retail 24051-B —
+    #: what people write when they ask for stock. From the product master.
+    wholesale_number: str = ""
     #: From the product master (see `products.attach`); "" until attached.
     origin: str = ""
     brand: str = ""

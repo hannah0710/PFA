@@ -9,6 +9,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from restock_advisor.models import Decision, ProductRow
+from restock_advisor.products import display_code
 from restock_advisor.report.labels import (
     basis_zh,
     blocked_reason_zh,
@@ -127,6 +128,7 @@ def write_workbook(
     priorities: Sequence[RegionPriority] = (),
     listing: Sequence[ListingAlert] = (),
     hints: Sequence[ReleaseHint] = (),
+    codes: Optional[dict] = None,
 ) -> Path:
     workbook = Workbook()
     index = index_by_product_region(priorities)
@@ -141,9 +143,39 @@ def write_workbook(
     _write_products(workbook.create_sheet("Top Sellers"), products, warehouses)
     _write_manifest(workbook.create_sheet("Run Info"), manifest)
 
+    # People work in 货号 (the wholesale number), not the retail SKU: relabel
+    # every SKU column, keeping the retail SKU alongside where it helps match.
+    for name, header_row, keep_retail in (
+        ("Actions", 1, True), ("Attention", 1, False), ("Listing 调整", 1, False),
+        ("提示", 1, False), ("Top Sellers", 1, True),
+    ):
+        _apply_codes(workbook[name], codes or {}, header_row, keep_retail)
+
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
     return path
+
+
+def _apply_codes(sheet, codes: dict, header_row: int, keep_retail: bool) -> None:
+    col = next(
+        (c.column for c in sheet[header_row] if c.value == "SKU"), None
+    )
+    if col is None:
+        return
+    sheet.cell(row=header_row, column=col, value="货号")
+    first = header_row + (2 if sheet.title == "Top Sellers" else 1)
+    extra = sheet.max_column + 1 if keep_retail else None
+    if extra:
+        _style_header(sheet.cell(row=header_row, column=extra, value="电商 SKU"))
+        sheet.column_dimensions[get_column_letter(extra)].width = 24
+    for row in range(first, sheet.max_row + 1):
+        cell = sheet.cell(row=row, column=col)
+        if not isinstance(cell.value, str) or not cell.value:
+            continue
+        retail = cell.value
+        cell.value = display_code(retail, codes)
+        if extra:
+            sheet.cell(row=row, column=extra, value=retail)
 
 
 def _write_actions(

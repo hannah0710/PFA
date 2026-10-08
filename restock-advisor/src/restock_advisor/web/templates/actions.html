@@ -48,7 +48,7 @@
     {% for r in rows %}{% set d = r.d %}
       <tr>
         <td>{% if r.thumb %}<img class="thumb" src="{{ r.thumb }}" alt="" loading="lazy">{% endif %}</td>
-        <td><span class="sku">{{ d.sku }}</span><span class="desc">{{ r.name }}</span>
+        <td><span class="sku">{{ code(d.sku) }}</span><span class="desc">{{ r.name }}</span>
             {% if r.status and r.status != '正常' %}<span class="note">{{ r.status }}</span>{% endif %}</td>
         <td class="nowrap">{{ r.zh }}</td>
         <td>{{ tier(r.tier) }}</td>

@@ -19,11 +19,11 @@
       <td>{{ line.text }}</td>
       <td>{{ line.warehouse }}</td>
       <td>{{ op_zh[line.kind] }}</td>
-      <td><span class="sku">{{ d.sku }}</span></td>
+      <td><span class="sku">{{ code(d.sku) }}</span></td>
       <td class="num">{{ fmt(line.quantity) }}</td>
       <td class="num">{{ fmt(d.quantity_cases) }}</td>
       <td>{{ '‼️' if line.urgent }}</td>
-      <td>{% if d.note %}<span class="note">{{ d.note }}</span>{% elif d.source == '外部' %}<span class="muted">系统没有这条，新增</span>{% else %}<span class="muted">数量相同</span>{% endif %}</td>
+      <td>{% if d.note %}<span class="{{ 'err' if '请写' in d.note else 'note' }}">{{ d.note }}</span>{% elif d.source == '外部' %}<span class="muted">系统没有这条，新增</span>{% else %}<span class="muted">数量相同</span>{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>

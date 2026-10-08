@@ -212,7 +212,9 @@ def test_late_locks_surface_on_actions_and_the_listing_sheet(tmp_path, raw_rows)
     sheet = book["Listing 调整"]
     headers = [c.value for c in sheet[1]]
     row = {h: sheet.cell(2, i + 1).value for i, h in enumerate(headers)}
-    assert row["SKU"] == products[0].sku
+    # Shown as 货号: RE89212-A → RE89212.
+    from restock_advisor.products import item_code
+    assert row["货号"] == item_code(products[0].sku)
     assert row["预计断货日"] == "2026-10-23"
     assert row["期货到货日"] == "2026-11-15"
     assert row["Cases"] == 20
@@ -251,10 +253,36 @@ def test_hints_sheet_and_status_columns(tmp_path, raw_rows):
     book = openpyxl.load_workbook(path)
     sheet = book["提示"]
     assert sheet.cell(2, 1).value == "疑似下架"
-    assert sheet.cell(2, 2).value == products[0].sku
+    from restock_advisor.products import item_code
+    assert sheet.cell(2, 2).value == item_code(products[0].sku)
 
     top = book["Top Sellers"]
     headers = [c.value for c in top[1]]
     assert "销售状态" in headers and "需求依据" in headers
     status_col = headers.index("销售状态") + 1
     assert top.cell(3, status_col).value in {"正常", "疑似下架", "动销变慢", "新品/放量"}
+
+
+
+def test_actions_show_huohao_and_keep_the_retail_sku(tmp_path, raw_rows):
+    from restock_advisor.models import Decision
+
+    products = rank_by_sales(wash_rows(raw_rows))
+    d = Decision(sku="24051-B", product_id=products[0].product_id, action="LOCK_STOCK",
+                 from_warehouse="NJ(Ethel)", to_warehouse="NJ", source_pool="on-hand", quantity=24)
+    path = write_workbook(tmp_path / "d.xlsx", products, warehouse_names(products), [d],
+                          {"Generated": "test"}, codes={"24051-B": "24051-12"})
+    sheet = openpyxl.load_workbook(path)["Actions"]
+    headers = [c.value for c in sheet[1]]
+    assert sheet.cell(2, headers.index("货号") + 1).value == "24051-12"
+    assert sheet.cell(2, headers.index("电商 SKU") + 1).value == "24051-B"
+
+
+def test_display_code_is_the_bare_huohao():
+    from restock_advisor.products import display_code
+    codes = {"24051-B": "24051-12"}
+    assert display_code("24050-12-A") == "24050-12"
+    assert display_code("60393-4-COLOR_MIXING") == "60393"
+    assert display_code("24051-B", codes) == "24051-12"
+    assert display_code("OL60395（4 口味，按 B_Y 计）") == "OL60395"
+    assert display_code("OL60423（4 口味）") == "OL60423"
