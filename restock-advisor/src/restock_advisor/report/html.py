@@ -13,6 +13,7 @@ from restock_advisor.report.labels import (
     blocked_reason_zh,
     chinese_action,
     cross_region_notes_zh,
+    hint_region_zh,
     hint_text_zh,
     hint_type_zh,
     status_zh,
@@ -442,7 +443,7 @@ class _HintView:
         self.sku = hint.sku
         self.description = descriptions.get(hint.product_id, "")
         self.sales_rank = hint.sales_rank
-        self.region = hint.region
+        self.region = hint_region_zh(hint)
         self.locked = hint.locked
         self.suggested_release = hint.suggested_release
         self.text = hint_text_zh(hint)

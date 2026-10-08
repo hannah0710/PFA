@@ -14,6 +14,7 @@ from restock_advisor.report.labels import (
     blocked_reason_zh,
     chinese_action,
     cross_region_notes_zh,
+    hint_region_zh,
     hint_text_zh,
     hint_type_zh,
     status_zh,
@@ -172,6 +173,11 @@ def _write_actions(
         # itself: a caller that passes unfiltered decisions (some tests do)
         # will see PX here too.
         ("Priority", "_priority", None, 9),
+        # Who asked: the rules, or the boss's list (boss.py) — and what the
+        # system had proposed when the boss overrode it.
+        ("来源", "source", None, 9),
+        ("系统建议 (pcs)", "system_quantity", _INT, 13),
+        ("备注", "note", None, 36),
         ("Sales Rank", "sales_rank", _INT, 11),
         ("销售状态", "_status", None, 11),
         ("需求依据", "_basis", None, 11),
@@ -374,7 +380,7 @@ def _write_hints(
         ("SKU", "sku", None, 18),
         ("Description", "_description", None, 44),
         ("Sales Rank", "sales_rank", _INT, 11),
-        ("Region", "region", None, 8),
+        ("Region", "_region", None, 12),
         ("已锁定 (pcs)", "locked", _INT, 13),
         ("建议释放 (pcs)", "suggested_release", _INT, 14),
         ("提示", "_text", None, 70),
@@ -387,6 +393,8 @@ def _write_hints(
         for col_index, (_, attr, fmt, _) in enumerate(columns, start=1):
             if attr == "_type":
                 value = hint_type_zh(hint)
+            elif attr == "_region":
+                value = hint_region_zh(hint)
             elif attr == "_description":
                 value = descriptions.get(hint.product_id, "")
             elif attr == "_text":

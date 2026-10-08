@@ -61,6 +61,19 @@ MIN_WEEKLY_CASES = 5
 
 
 @dataclass(frozen=True)
+class Thresholds:
+    """The status cut-offs, tunable from the settings page."""
+
+    delisted: float = DELISTED_RATIO
+    slowing: float = SLOWING_RATIO
+    surging: float = SURGING_RATIO
+    min_weekly_cases: float = MIN_WEEKLY_CASES
+
+
+DEFAULT_THRESHOLDS = Thresholds()
+
+
+@dataclass(frozen=True)
 class DayMode:
     """How this pull's 1-day/2-day figures are read, and the store factors."""
 
@@ -113,7 +126,7 @@ def day_mode(products: Sequence[ProductRow]) -> DayMode:
     )
 
 
-def assess(product: ProductRow, mode: DayMode) -> Velocity:
+def assess(product: ProductRow, mode: DayMode, t: Thresholds = DEFAULT_THRESHOLDS) -> Velocity:
     last_day, recent, prev_day = _rates(product, mode.latest_recorded)
     last_norm = last_day / mode.last_day_factor
     recent_norm = recent / mode.recent_factor
@@ -126,21 +139,21 @@ def assess(product: ProductRow, mode: DayMode) -> Velocity:
     )
 
     case = product.case_pack if product.case_pack > 0 else 1.0
-    if not avg7 or product.sales_past_7d < MIN_WEEKLY_CASES * case:
+    if not avg7 or product.sales_past_7d < t.min_weekly_cases * case:
         return Velocity(status=NORMAL, basis=BASIS_AVG7, demand_daily=avg7, **base)
 
-    gone_today = last_norm <= DELISTED_RATIO * avg7
+    gone_today = last_norm <= t.delisted * avg7
     gone_before = (
         prev_day is None
-        or prev_day / mode.prev_day_factor <= DELISTED_RATIO * avg7
+        or prev_day / mode.prev_day_factor <= t.delisted * avg7
     )
     if gone_today and gone_before:
         return Velocity(status=DELISTED, basis=BASIS_NONE, demand_daily=0.0, **base)
-    if recent_norm <= SLOWING_RATIO * avg7:
+    if recent_norm <= t.slowing * avg7:
         return Velocity(
             status=SLOWING, basis=BASIS_RECENT, demand_daily=recent_norm, **base
         )
-    if recent_norm >= SURGING_RATIO * avg7:
+    if recent_norm >= t.surging * avg7:
         # A surge never sizes demand *below* the 7-day average — a quiet
         # latest day after a big one isn't a reason to lock less than usual.
         return Velocity(
@@ -152,11 +165,11 @@ def assess(product: ProductRow, mode: DayMode) -> Velocity:
     return Velocity(status=NORMAL, basis=BASIS_AVG7, demand_daily=avg7, **base)
 
 
-def apply(products: Sequence[ProductRow]) -> DayMode:
+def apply(products: Sequence[ProductRow], t: Thresholds = DEFAULT_THRESHOLDS) -> DayMode:
     """Assess every product in place; returns how the pull was read."""
     mode = day_mode(products)
     for product in products:
-        product.velocity = assess(product, mode)
+        product.velocity = assess(product, mode, t)
     return mode
 
 
@@ -198,5 +211,5 @@ def stale_sales(rows: Sequence[dict], previous_rows: Sequence[dict]) -> tuple[in
     return same, compared
 
 
-def looks_stale(same: int, compared: int) -> bool:
-    return compared > 0 and same / compared >= STALE_SHARE
+def looks_stale(same: int, compared: int, share: float = STALE_SHARE) -> bool:
+    return compared > 0 and same / compared >= share

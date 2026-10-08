@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>外部 adhoc 需求 · 解析预览</h1>
+<div class="sub">确认无误后点「应用」，合并进 {{ day }} 的操作清单。识别不了的行标红，不会被忽略掉。</div>
+
+{% if parsed.errors %}
+<div class="banner"><b>{{ parsed.errors|length }} 行没有识别：</b>
+  <ul class="notes">{% for no, text, why in parsed.errors %}<li class="err">第 {{ no }} 行「{{ text }}」：{{ why }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<div class="panel"><div class="head"><h2>识别出 {{ parsed.lines|length }} 条</h2></div>
+<div class="scroll"><table>
+  <thead><tr><th>行</th><th>原文</th><th>仓</th><th>操作</th><th>匹配到</th><th class="num">件</th><th class="num">箱</th><th>紧急</th><th>和系统比</th></tr></thead>
+  <tbody>
+  {% for line in parsed.lines %}{% set d = boss_rows[loop.index0] %}
+    <tr>
+      <td class="muted">{{ line.line_no }}</td>
+      <td>{{ line.text }}</td>
+      <td>{{ line.warehouse }}</td>
+      <td>{{ op_zh[line.kind] }}</td>
+      <td><span class="sku">{{ d.sku }}</span></td>
+      <td class="num">{{ fmt(line.quantity) }}</td>
+      <td class="num">{{ fmt(d.quantity_cases) }}</td>
+      <td>{{ '‼️' if line.urgent }}</td>
+      <td>{% if d.note %}<span class="note">{{ d.note }}</span>{% elif d.source == '外部' %}<span class="muted">系统没有这条，新增</span>{% else %}<span class="muted">数量相同</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div></div>
+
+<form method="post" action="/boss">
+  <input type="hidden" name="d" value="{{ day }}">
+  <textarea name="text">{{ text }}</textarea>
+  <div class="actions-bar">
+    <button class="btn primary" name="op" value="apply">应用</button>
+    <button class="btn" name="op" value="preview">重新解析</button>
+    <a class="btn" href="/actions?d={{ day }}">取消</a>
+  </div>
+</form>
+{% endblock %}

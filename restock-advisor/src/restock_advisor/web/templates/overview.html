@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ day }} 概览</h1>
+<div class="sub">
+  {{ v.result.ranked|length }} 个商品（不含 {{ v.result.jewelry }} 个首饰） ·
+  最近一天{{ '已录入' if v.result.day_mode.latest_recorded else '未录入（按近两天合计计算）' }} ·
+  使用{{ v.settings_source }}
+</div>
+
+{% if v.result.stale %}
+<div class="banner"><b>销量可能还没刷新：</b>{{ v.result.stale[0] }}/{{ v.result.stale[1] }} 个商品的近 1/2/7/30 天销量和 {{ v.result.stale[2] }} 完全一样。建议等页面刷新后重新拉取。</div>
+{% endif %}
+
+<div class="label section-title">今日待办</div>
+<div class="cards">
+  <a class="card hot" href="/actions?d={{ day }}"><div class="k">今日 P0</div><div class="v">{{ s.p0 }}</div><div class="s">最紧急，今天必须做</div></a>
+  <a class="card" href="/actions?d={{ day }}"><div class="k">今日 P1</div><div class="v">{{ s.p1 }}</div><div class="s">今天建议做</div></a>
+  {% for key, t in s.tabs.items() %}
+  <a class="card" href="/actions?d={{ day }}&tab={{ key }}&all=1">
+    <div class="k">{{ t.label }}</div>
+    <div class="v">{{ t.count }}</div>
+    <div class="s">{{ fmt(t.cases) }} 箱 · {{ fmt(t.pcs) }} 件 · P0/P1 {{ t.urgent }} 条</div>
+  </a>
+  {% endfor %}
+  {% if s.boss %}<a class="card" href="/actions?d={{ day }}&only_boss=1&all=1"><div class="k">外部 adhoc 需求</div><div class="v">{{ s.boss }}</div><div class="s">已合并进操作清单</div></a>{% endif %}
+</div>
+
+<div class="label section-title">需要关注</div>
+<div class="cards">
+  {% for k, n in s.hints.items() %}
+  <a class="card" href="/attention?d={{ day }}&kind={{ k }}"><div class="k">{{ k }}</div><div class="v">{{ n }}</div></a>
+  {% endfor %}
+  <a class="card" href="/attention?d={{ day }}&kind=直播间 listing 调整"><div class="k">直播间 listing 调整</div><div class="v">{{ s.listing }}</div></a>
+  <a class="card" href="/attention?d={{ day }}"><div class="k">缺口无法解决</div><div class="v">{{ s.attention }}</div><div class="s">PX / 无货可调</div></a>
+</div>
+
+{% if v.result.notes or v.result.order_verdicts %}
+<div class="panel"><div class="head"><h2>本次数据说明</h2></div><div class="body">
+  <ul class="notes">
+    {% for n in v.result.notes %}<li>{{ n }}</li>{% endfor %}
+    {% if v.result.order_verdicts %}<li>未确认订单：{% for k, n in v.result.order_verdicts.most_common() %}{{ verdict_zh.get(k, k) }} {{ n }} 张{{ '，' if not loop.last }}{% endfor %}</li>{% endif %}
+  </ul>
+</div></div>
+{% endif %}
+
+<form method="post" action="/recompute" style="margin-top:12px">
+  <input type="hidden" name="d" value="{{ day }}">
+  <button class="btn">用当前参数重新计算这一天</button>
+  <a class="btn" href="/export?d={{ day }}">导出 Excel</a>
+</form>
+{% endblock %}

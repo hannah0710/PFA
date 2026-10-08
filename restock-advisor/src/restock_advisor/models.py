@@ -255,6 +255,14 @@ class Decision(BaseModel):
     #: `listing_risk` lock. None otherwise.
     arrival_date: Optional[str] = None
 
+    #: Who asked for this: "系统" (the rules), "外部" (an external ad-hoc
+    #: request only), or "外部修改" (it overrode a system decision) — see boss.py.
+    source: str = "系统"
+    #: When the boss overrode the system: what the system had proposed (pcs).
+    system_quantity: Optional[float] = None
+    #: Boss-merge notes for a person, e.g. "与系统建议相反".
+    note: str = ""
+
     #: The numbers behind `reason`, in machine-readable form, so the report can
     #: put them in their own columns. Keys are rule-specific and optional —
     #: a lock or transfer rule need not fill the same ones a cover rule does.

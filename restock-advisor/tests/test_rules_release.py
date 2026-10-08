@@ -325,3 +325,19 @@ def test_2b_releases_expected_locks_before_on_hand():
         ("NJ(Heller)", "locked-expected"),
         ("NJ(Ethel)", "locked-local"),
     ]
+
+
+def test_a_delisted_product_is_one_hint_across_regions():
+    from restock_advisor.report.labels import hint_region_zh, hint_text_zh
+
+    product = make_product(
+        status="delisted", demand=0,
+        heller={"wholesale_locked_local": 3000},
+        ca={"wholesale_locked_local": 1200},
+    )
+    hints = [h for h in release_hints([product], WAREHOUSES) if h.kind == HINT_DELISTED]
+    assert len(hints) == 1
+    h = hints[0]
+    assert (h.locked, h.suggested_release) == (4200, 4200)
+    assert hint_region_zh(h) == "美东、美西"
+    assert hint_text_zh(h) == "疑似下架，已锁定 4,200 件（美东 3,000、美西 1,200），建议释放 4,200 件（请确认后操作）"

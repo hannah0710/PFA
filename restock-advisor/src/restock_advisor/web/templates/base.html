@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Restock Advisor{% endblock %}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;600&family=Lora:wght@400;600&family=Noto+Serif+SC:wght@400;600&display=swap">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <span class="brand">PFA<small>补货建议 · Restock Advisor</small></span>
+  <span class="grow"></span>
+  <nav class="main">
+    {% set here = request.url.path %}
+    <a href="/?d={{ day or '' }}" class="{{ 'on' if here == '/' }}">概览</a>
+    <a href="/actions?d={{ day or '' }}" class="{{ 'on' if here.startswith('/actions') or here == '/boss' }}">操作清单</a>
+    <a href="/attention?d={{ day or '' }}" class="{{ 'on' if here.startswith('/attention') }}">需要关注</a>
+    <a href="/settings?d={{ day or '' }}" class="{{ 'on' if here.startswith('/settings') }}">参数设置</a>
+    <a href="/history" class="{{ 'on' if here.startswith('/history') }}">历史</a>
+  </nav>
+  {% if days %}
+  <label class="datepick">数据日期
+    <select onchange="location.href = location.pathname + '?d=' + this.value">
+      {% for x in days %}<option value="{{ x }}" {{ 'selected' if x == day }}>{{ x }}</option>{% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <button class="btn primary" id="fetch-btn" onclick="startFetch(this)"
+          {{ 'disabled' if job.state in ('login', 'running') }}>拉取最新数据</button>
+  <span id="fetch-status" data-state="{{ job.state }}">{{ job.messages[-1] if job.messages and job.state != 'idle' else '' }}</span>
+</div></header>
+<main class="wrap">
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

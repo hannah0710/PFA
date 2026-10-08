@@ -90,10 +90,13 @@ def line_price(details: Optional[dict], wholesale_product_id: str) -> Optional[f
     return price
 
 
-def classify(order: dict, product_id: str, raw: dict, as_of: date) -> str:
+def classify(
+    order: dict, product_id: str, raw: dict, as_of: date,
+    max_overdue_days: int = ORDER_MAX_OVERDUE_DAYS,
+) -> str:
     if is_dc_temu(order, raw.get("dc_temu_customer_id")):
         return SKIP_DC_TEMU
-    if is_overdue(order, as_of):
+    if is_overdue(order, as_of, max_overdue_days):
         return SKIP_OVERDUE
     product = (raw.get("products") or {}).get(product_id) or {}
     unit = float(product.get("unit_price") or 0)
@@ -108,10 +111,14 @@ def classify(order: dict, product_id: str, raw: dict, as_of: date) -> str:
     return COUNTED
 
 
-def needs_details(order: dict, raw: dict, as_of: date) -> bool:
+def needs_details(
+    order: dict, raw: dict, as_of: date, max_overdue_days: int = ORDER_MAX_OVERDUE_DAYS
+) -> bool:
     """Whether the price check is still to be made — so details are fetched
     only for orders that survive the cheap checks."""
-    return not is_dc_temu(order, raw.get("dc_temu_customer_id")) and not is_overdue(order, as_of)
+    return not is_dc_temu(order, raw.get("dc_temu_customer_id")) and not is_overdue(
+        order, as_of, max_overdue_days
+    )
 
 
 def _as_of(raw: dict, today: Optional[date]) -> date:
@@ -121,7 +128,9 @@ def _as_of(raw: dict, today: Optional[date]) -> date:
     return date.fromisoformat(stamped) if stamped else date.today()
 
 
-def assess(raw: dict, today: Optional[date] = None) -> tuple[dict[str, float], Counter]:
+def assess(
+    raw: dict, today: Optional[date] = None, max_overdue_days: int = ORDER_MAX_OVERDUE_DAYS
+) -> tuple[dict[str, float], Counter]:
     """({f"{product_id}|{region}": counted pcs}, Counter of order verdicts)."""
     as_of = _as_of(raw, today)
     totals: dict[str, float] = {}
@@ -132,7 +141,7 @@ def assess(raw: dict, today: Optional[date] = None) -> tuple[dict[str, float], C
         if region is None:
             continue
         for order in rows:
-            verdict = classify(order, product_id, raw, as_of)
+            verdict = classify(order, product_id, raw, as_of, max_overdue_days)
             verdicts[verdict] += 1
             if verdict in (COUNTED, COUNTED_PRICE_UNKNOWN):
                 k = f"{product_id}|{region}"

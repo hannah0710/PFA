@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>参数设置</h1>
+<div class="sub">默认值就是规则最初定的值。改完先「试算」看影响（用 {{ day or '最新' }} 的数据），满意再「保存并应用」。改过的参数会高亮。</div>
+
+{% if errors %}<div class="banner"><b>参数有误：</b><ul class="notes">{% for e in errors %}<li class="err">{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+
+{% if diff %}
+<div class="panel"><div class="head"><h2>试算结果（还没保存）</h2><span class="muted">左边是当前参数，右边是新参数</span></div>
+<div class="scroll"><table>
+  <thead><tr><th>操作</th><th class="num">条数</th><th class="num">件数</th><th>新增的商品</th><th>不再出现的商品</th></tr></thead>
+  <tbody>{% for row in diff %}
+    <tr><td>{{ row.label }}</td>
+      <td class="num">{{ row.count[0] }} → <b class="{{ 'up' if row.count[1] > row.count[0] else ('down' if row.count[1] < row.count[0]) }}">{{ row.count[1] }}</b></td>
+      <td class="num">{{ fmt(row.pcs[0]) }} → <b>{{ fmt(row.pcs[1]) }}</b></td>
+      <td><span class="desc">{{ row.added | join('、') }}</span></td><td><span class="desc">{{ row.removed | join('、') }}</span></td></tr>
+  {% endfor %}</tbody>
+</table></div></div>
+{% endif %}
+
+<form method="post" action="/settings">
+  <input type="hidden" name="d" value="{{ day or '' }}">
+  <div class="panel"><div class="body">
+  {% for group, fields in groups %}
+    <div class="form-group"><h3>{{ group }}</h3>
+    {% for name, meta in fields %}
+      {% set cur = draft[name] if draft else current[name] %}
+      {% set dflt = default[name] %}
+      <div class="field {{ 'changed' if differs(cur, dflt) }}">
+        <label for="{{ name }}"><b>{{ meta.label }}</b>{% if meta.unit %} <span class="muted">（{{ meta.unit }}）</span>{% endif %}</label>
+        <input id="{{ name }}" name="{{ name }}" value="{{ cur }}" {{ 'type=text' if dflt is string else 'type=number step=any' }}>
+        <span class="help">{{ meta.help }} 默认 {{ dflt }}</span>
+      </div>
+    {% endfor %}
+    </div>
+  {% endfor %}
+    <div class="form-group"><h3>名单与映射（只读）</h3>
+      {% for k, val in lists %}<div class="field"><b>{{ k }}</b><span>{{ val }}</span><span></span></div>{% endfor %}
+    </div>
+  </div></div>
+  <div class="actions-bar">
+    <button class="btn" name="op" value="trial">试算</button>
+    <button class="btn primary" name="op" value="save">保存并应用</button>
+    <button class="btn" name="op" value="reset" onclick="return confirm('所有参数恢复默认值？')">全部恢复默认</button>
+  </div>
+</form>
+{% endblock %}

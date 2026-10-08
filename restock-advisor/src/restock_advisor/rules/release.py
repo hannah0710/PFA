@@ -42,7 +42,7 @@ empty (nothing for R2 to lock), and 2b needs over 180 days of locks at the
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Sequence
 
 from restock_advisor import velocity
@@ -103,6 +103,8 @@ class ReleaseHint:
     sales_rank: Optional[int] = None
     #: HINT_DATA only: pieces locked beyond what's inbound.
     overlocked: float = 0.0
+    #: HINT_DELISTED, once merged across regions: ((region, locked), ...).
+    by_region: tuple = ()
 
 
 @dataclass
@@ -119,8 +121,23 @@ class ReleaseRule:
     rule_id = "R3-release-lock"
     priority = 30
 
-    def __init__(self, regions: Sequence[LockRegion] = DEFAULT_REGIONS):
+    def __init__(
+        self,
+        regions: Sequence[LockRegion] = DEFAULT_REGIONS,
+        wholesale_out_keep_days: int = WHOLESALE_OUT_KEEP_DAYS,
+        trigger_days: int = SLOWING_TRIGGER_DAYS,
+        keep_days: int = SLOWING_KEEP_DAYS,
+        retail_rule: Optional[RetailCoverRule] = None,
+        cross_rule=None,
+    ):
         self.regions = tuple(regions)
+        self.wholesale_out_keep_days = wholesale_out_keep_days
+        self.trigger_days = trigger_days
+        self.keep_days = keep_days
+        #: The R1 and R4 this run uses — what they move is netted out of what
+        #: R3 may release, so they must be configured the same way.
+        self.retail_rule = retail_rule
+        self.cross_rule = cross_rule
 
     def evaluate(
         self, product: ProductRow, context: RuleContext
@@ -135,8 +152,8 @@ class ReleaseRule:
     ) -> list[ReleaseAssessment]:
         if product.sku.upper().startswith(ECOM_ONLY_PREFIX):
             return []
-        moving = _r1_moving(product, context)
-        outbound = _cross_region_outbound(product, context)
+        moving = _r1_moving(product, context, self.retail_rule)
+        outbound = _cross_region_outbound(product, context, self.cross_rule)
         out = []
         for region in self.regions:
             warehouses = [w for w in region.warehouses if w in context.warehouses]
@@ -210,19 +227,19 @@ class ReleaseRule:
         waiting = _uncommitted(context, product.product_id, region.name)
         if demand > 0:
             ecom_days = ecom / demand
-            if wholesale < case and ecom_days > WHOLESALE_OUT_KEEP_DAYS and waiting > 0:
+            if wholesale < case and ecom_days > self.wholesale_out_keep_days and waiting > 0:
                 # Enough whole cases to fill the waiting orders, never past 45 days.
                 orders_need = math.ceil(waiting / case) * case
                 candidates.append(
-                    (min(ecom - WHOLESALE_OUT_KEEP_DAYS * demand, orders_need),
-                     TRIGGER_WHOLESALE_OUT, WHOLESALE_OUT_KEEP_DAYS, ecom_days, demand)
+                    (min(ecom - self.wholesale_out_keep_days * demand, orders_need),
+                     TRIGGER_WHOLESALE_OUT, self.wholesale_out_keep_days, ecom_days, demand)
                 )
         if demand_2b > 0:
             lock_days = locked / demand_2b
-            if lock_days > SLOWING_TRIGGER_DAYS:
+            if lock_days > self.trigger_days:
                 candidates.append(
-                    (locked - SLOWING_KEEP_DAYS * demand_2b, TRIGGER_SLOWING,
-                     SLOWING_KEEP_DAYS, lock_days, demand_2b)
+                    (locked - self.keep_days * demand_2b, TRIGGER_SLOWING,
+                     self.keep_days, lock_days, demand_2b)
                 )
         if not candidates:
             return None
@@ -309,18 +326,21 @@ def _uncommitted(context: RuleContext, product_id: str, region: str) -> float:
     return context.uncommitted_wholesale.get(f"{product_id}|{region}", 0.0)
 
 
-def _r1_moving(product: ProductRow, context: RuleContext) -> dict[str, float]:
+def _r1_moving(
+    product: ProductRow, context: RuleContext, rule: Optional[RetailCoverRule] = None
+) -> dict[str, float]:
     """Locked-local stock R1 is moving into retail this run, by warehouse —
     it isn't there to release."""
     moving: dict[str, float] = {}
-    for assessment in RetailCoverRule().assess(product, RuleContext(warehouses=context.warehouses)):
+    rule = rule or RetailCoverRule()
+    for assessment in rule.assess(product, RuleContext(warehouses=context.warehouses)):
         for allocation in assessment.allocations:
             moving[allocation.source] = moving.get(allocation.source, 0.0) + allocation.quantity
     return moving
 
 
 def _cross_region_outbound(
-    product: ProductRow, context: RuleContext
+    product: ProductRow, context: RuleContext, rule=None
 ) -> dict[tuple[str, str], float]:
     """{(warehouse, pool): qty} R4 ships out of each warehouse this run.
 
@@ -328,8 +348,9 @@ def _cross_region_outbound(
     and keeping this one-directional avoids a cycle."""
     from restock_advisor.rules.cross_region import CrossRegionRule
 
+    rule = rule or CrossRegionRule()
     out: dict[tuple[str, str], float] = {}
-    for d in CrossRegionRule().evaluate(product, context) or []:
+    for d in rule.evaluate(product, context) or []:
         key = (d.from_warehouse or "", d.source_pool or "")
         out[key] = out.get(key, 0.0) + (d.quantity or 0)
     return out
@@ -382,6 +403,7 @@ def order_lookup_candidates(
     products: Sequence[ProductRow],
     warehouses: Sequence[str],
     regions: Sequence[LockRegion] = DEFAULT_REGIONS,
+    keep_days: int = WHOLESALE_OUT_KEEP_DAYS,
 ) -> set[tuple[str, str]]:
     """(product_id, region) pairs where 2a could fire if wholesale orders are
     waiting — so only those get an order lookup.
@@ -406,7 +428,7 @@ def order_lookup_candidates(
             locked = sum(getattr(s, attr) for s in stocks for _, attr in _POOLS)
             ecom = sum(s.retail_saleable for s in stocks) + locked
             demand = region.demand_share * product.demand_daily
-            if locked > 0 and wholesale < case and ecom > WHOLESALE_OUT_KEEP_DAYS * demand:
+            if locked > 0 and wholesale < case and ecom > keep_days * demand:
                 out.add((product.product_id, region.name))
     return out
 
@@ -431,6 +453,29 @@ def data_hints(
     ]
 
 
+def merge_delisted(hints: Sequence[ReleaseHint]) -> list[ReleaseHint]:
+    """One suspected-delisted hint per product, not one per region: delisting
+    is about the product, so its regions' locks are summed (and listed)."""
+    out: list[ReleaseHint] = []
+    merged: dict[str, ReleaseHint] = {}
+    for h in hints:
+        if h.kind != HINT_DELISTED:
+            out.append(h)
+            continue
+        prev = merged.get(h.product_id)
+        if prev is None:
+            merged[h.product_id] = replace(h, by_region=((h.region, h.locked),))
+            continue
+        merged[h.product_id] = replace(
+            prev,
+            region=f"{prev.region}+{h.region}",
+            locked=prev.locked + h.locked,
+            suggested_release=prev.suggested_release + h.suggested_release,
+            by_region=prev.by_region + ((h.region, h.locked),),
+        )
+    return out + list(merged.values())
+
+
 def release_hints(
     products: Sequence[ProductRow],
     warehouses: Sequence[str],
@@ -450,6 +495,7 @@ def release_hints(
         uncommitted_wholesale=uncommitted_wholesale,
     )
     hints = [h for p in products for a in rule.assess(p, context) for h in a.hints]
+    hints = merge_delisted(hints)
     hints += data_hints(products, context.ranks)
     hints.sort(key=lambda h: (h.kind, h.sales_rank or 0, h.region))
     return hints
