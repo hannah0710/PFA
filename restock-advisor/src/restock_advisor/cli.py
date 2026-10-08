@@ -207,6 +207,7 @@ def _print_summary(result: "pipeline.RunResult", xlsx_path: Path, html_path: Pat
                     release.HINT_PRODUCTION: "production order (wholesale out)",
                     release.HINT_DELISTED: "suspected delisted",
                     release.HINT_DATA: "data anomaly (expected over-locked)",
+                    release.HINT_EXPECTED: "expected stock left out (receiving / long overdue)",
                 }.get(k, k)
                 for k, n in kinds.most_common()
             )

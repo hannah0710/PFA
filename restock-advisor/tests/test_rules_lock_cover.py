@@ -470,3 +470,45 @@ def test_blocked_summary_separates_the_reasons(raw_rows):
     products = rank_by_sales(wash_rows(raw_rows))
     summary = blocked_summary(products, warehouse_names(products))
     assert set(summary) <= {BLOCKED_NOTHING_LOCKABLE}
+
+
+# --- shipments that can't be locked -----------------------------------------
+
+from restock_advisor.rules.lock_cover import is_unreliable, mark_unreliable
+
+
+def test_a_receiving_shipment_is_not_lockable():
+    product = make_product(
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 5_000},
+    )
+    arrivals = mark_unreliable({"p1|NJ(Heller)": [arriving(5, 5_000, status_code=25)]})
+    nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
+    assert {d.source_pool for d in nj} == {"on-hand"}
+
+
+def test_overdue_more_than_15_days_is_unreliable_15_is_not():
+    """39006: due 2026-02-19, still expected on 10-08 — 231 days over."""
+    assert is_unreliable(arriving(0, 100, days_overdue=16))
+    assert not is_unreliable(arriving(0, 100, days_overdue=15))
+    assert not is_unreliable(arriving(0, 100, days_overdue=15, status_code=20))
+    assert is_unreliable(arriving(0, 100, days_overdue=3), max_overdue_days=2)
+
+
+def test_a_slightly_overdue_shipment_still_counts_as_arriving_now():
+    product = make_product(
+        heller={"retail_saleable": 1200, "wholesale_saleable": 100_000, "wholesale_expected": 5_000},
+    )
+    arrivals = mark_unreliable({"p1|NJ(Heller)": [arriving(0, 5_000, days_overdue=10)]})
+    nj = [d for d in evaluate(product, arrivals) if d.to_warehouse == "NJ"]
+    assert nj[0].source_pool == "expected"
+
+
+def test_parse_arrival_reads_status_and_days_overdue():
+    from datetime import date
+
+    a = parse_arrival(
+        {"quantityExpected": 240, "deliveryDate": "2026-02-19T00:00:00.000+08:00",
+         "transportOrderStatus": 25, "transportOrderStatusName": "Receiveing"},
+        today=date(2026, 10, 8),
+    )
+    assert (a.status_code, a.days_overdue, a.days_until_delivery) == (25, 231, 0)

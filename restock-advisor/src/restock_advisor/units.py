@@ -48,6 +48,7 @@ _SHARED_FIELDS = {
     "wholesale_saleable",
     "wholesale_expected",
     "wholesale_expected_overlocked",
+    "wholesale_expected_unreliable",
     "outbounding",
     "abnormal",
 }

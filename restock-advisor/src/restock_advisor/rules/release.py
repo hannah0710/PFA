@@ -88,6 +88,7 @@ RELEASE_ORDER = {"NJ": ("NJ(Ethel)", "NJ(Heller)"), "CA": ("CA",)}
 HINT_PRODUCTION = "production"
 HINT_DELISTED = "delisted"
 HINT_DATA = "data"
+HINT_EXPECTED = "expected"
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,9 @@ class ReleaseHint:
     overlocked: float = 0.0
     #: HINT_DELISTED, once merged across regions: ((region, locked), ...).
     by_region: tuple = ()
+    #: HINT_EXPECTED: ((transport order, delivery date, days overdue, status,
+    #: unlocked pcs), ...) for each shipment left out of locking.
+    shipments: tuple = ()
 
 
 @dataclass
@@ -451,6 +455,47 @@ def data_hints(
         for name, stock in p.warehouses.items()
         if stock.wholesale_expected_overlocked > 0
     ]
+
+
+def expected_hints(
+    products: Sequence[ProductRow],
+    arrivals: dict,
+    ranks: Optional[dict[str, int]] = None,
+) -> list[ReleaseHint]:
+    """One hint per product × warehouse with shipments that were left out of
+    locking (`Arrival.unreliable`: being received, or long overdue). Lines of
+    the same transport order are summed."""
+    out: list[ReleaseHint] = []
+    for p in products:
+        for warehouse in p.warehouses:
+            rows = [a for a in arrivals.get(f"{p.product_id}|{warehouse}", []) if a.unreliable]
+            if not rows:
+                continue
+            by_order: dict[str, list] = {}
+            for a in rows:
+                entry = by_order.setdefault(
+                    a.transport_order or "?",
+                    [a.delivery_date, a.days_overdue, _status_label(a), 0.0],
+                )
+                entry[3] += a.unlocked
+            shipments = tuple((no, *vals) for no, vals in by_order.items())
+            out.append(
+                ReleaseHint(
+                    HINT_EXPECTED, p.product_id, p.sku, warehouse,
+                    locked=0.0,
+                    suggested_release=0.0,
+                    sales_rank=(ranks or {}).get(p.product_id),
+                    shipments=shipments,
+                )
+            )
+    return out
+
+
+def _status_label(arrival) -> str:
+    # The portal spells it "Receiveing".
+    if arrival.status_code == 25 or "receiv" in arrival.status.lower():
+        return "Receiving"
+    return arrival.status or "?"
 
 
 def merge_delisted(hints: Sequence[ReleaseHint]) -> list[ReleaseHint]:

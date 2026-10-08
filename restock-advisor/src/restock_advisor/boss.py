@@ -19,8 +19,12 @@ Merge rules (the external request wins):
 * only the boss asked → added;
 * only the system proposed → kept as is.
 
-SKUs are matched on the base number (`89156` → `89156-A`, `88873` → the 88873
-flavour family, `87643` → `87643-6-COLOR_MIXING`). ‼️ marks a line urgent (P0).
+Codes are matched as people write them: the wholesale (ERP) number first
+(`24051-12` → retail 24051-B; `88873` → the whole 88873 flavour family), then
+the retail SKU as written, then retail SKUs starting with it (`89156` →
+`89156-A`, `87643` → `87643-6-COLOR_MIXING`). A code matching several unrelated
+products is flagged rather than guessed. Every external line is P0; ‼️ only
+adds "紧急" to the reason.
 Quantities are pieces; for a bundle, singles — the same unit the system sizes
 bundles in.
 """
@@ -49,13 +53,19 @@ _WAREHOUSES = [
 #: longest phrase first, so "锁定库存转电商仓" isn't read as a lock.
 _OPERATIONS = [
     ("锁定库存转电商仓", REPLENISH_RETAIL, None),
+    ("锁定库存调拨电商仓", REPLENISH_RETAIL, None),
+    ("调拨到电商", REPLENISH_RETAIL, None),
+    ("调拨电商仓", REPLENISH_RETAIL, None),
+    ("调电商仓", REPLENISH_RETAIL, None),
+    ("转电商仓", REPLENISH_RETAIL, None),
+    ("转电商", REPLENISH_RETAIL, None),
     ("释放", RELEASE_LOCK, None),
     ("现货", LOCK_STOCK, "on-hand"),
     ("期货", LOCK_STOCK, "expected"),
 ]
 
 _ITEM = re.compile(
-    r"^\s*([A-Za-z]*\d[\w]*)\s+([\d,]+(?:\.\d+)?)\s*(?:PCS?|件)?\s*(‼️|‼|!!)?\s*$", re.I
+    r"^\s*([A-Za-z]*\d[\w-]*)\s+([\d,]+(?:\.\d+)?)\s*(?:PCS?|件)?\s*(‼️|‼|!!)?\s*$", re.I
 )
 
 #: Kind used to compare a boss line with a system decision.
@@ -114,6 +124,7 @@ def base_of(sku: str) -> str:
 def parse(text: str) -> Parsed:
     out = Parsed()
     header: Optional[tuple] = None
+    header_failed = False
     for no, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line:
@@ -121,7 +132,8 @@ def parse(text: str) -> Parsed:
         item = _ITEM.match(line)
         if item:
             if header is None:
-                out.errors.append((no, raw, "前面没有「仓 + 操作」标题行"))
+                why = "上面的标题行没识别出来" if header_failed else "前面没有「仓 + 操作」标题行"
+                out.errors.append((no, raw, why))
                 continue
             warehouse, region, action, pool = header
             out.lines.append(
@@ -142,8 +154,10 @@ def parse(text: str) -> Parsed:
         op = next(((a, p) for t, a, p in _OPERATIONS if t in line), None)
         if wh and op:
             header = (wh[0], wh[1], op[0], op[1])
+            header_failed = False
         elif wh or op:
             header = None
+            header_failed = True
             out.errors.append((no, raw, "没认出仓或操作（例：Ethel仓释放、洛杉矶锁定库存转电商仓）"))
         else:
             out.errors.append((no, raw, "既不是标题行，也不是「货号 数量PC」"))
@@ -160,8 +174,36 @@ def _pool(d: Decision) -> Optional[str]:
     return "on-hand" if d.source_pool == "on-hand" else "expected"
 
 
-def _match(base: str, products: Sequence[ProductRow]) -> list[ProductRow]:
-    return [p for p in products if base_of(p.sku) == base]
+def match(code: str, products: Sequence[ProductRow]) -> tuple[list[ProductRow], str]:
+    """(products a written code refers to, problem or "").
+
+    People write the wholesale (ERP) number — "24051-12" is retail 24051-B —
+    so that is tried first, via the product master. Then the retail SKU as
+    written, then retail SKUs starting with it ("89156" → 89156-A). Several
+    products under one wholesale product are one flavour family; several
+    unrelated ones are ambiguous and left for a person to write in full.
+    """
+    code = code.strip().upper()
+    by_wholesale = [p for p in products if p.wholesale_number.strip().upper() == code]
+    if by_wholesale:
+        return by_wholesale, ""
+    parts = lambda p: [x.strip().upper() for x in p.sku.split("+")]  # merged "A + B"
+    exact = [p for p in products if code in parts(p)]
+    if exact:
+        return exact, ""
+    prefixed = [p for p in products if any(x.startswith(code + "-") for x in parts(p))]
+    if len({p.wholesale_product_id or p.product_id for p in prefixed}) > 1:
+        names = "、".join(p.sku for p in prefixed[:5])
+        return [], f"匹配到多个货号（{names}），请写批发货号或完整货号"
+    return prefixed, ""
+
+
+def _reason(line: BossLine, replaced: Sequence[Decision]) -> str:
+    """"外部 adhoc 需求（紧急 ‼️）；外部需求统一 P0（系统 P2）"."""
+    reason = "外部 adhoc 需求" + ("（紧急 ‼️）" if line.urgent else "")
+    system_tiers = sorted({d.priority or "P2" for d in replaced} - {"P0"})
+    was = f"（系统 {'/'.join(system_tiers)}）" if system_tiers else ""
+    return f"{reason}；外部需求统一 P0{was}"
 
 
 def _boss_decision(
@@ -170,12 +212,14 @@ def _boss_decision(
     replaced: Sequence[Decision],
     conflicted: Sequence[Decision],
 ) -> Decision:
-    matches = _match(line.base, products)
+    matches, problem = match(line.base, products)
     lead = matches[0] if matches else None
     case = lead.case_pack if lead and lead.case_pack > 0 else None
     cases = line.quantity / case if case else None
     notes = []
-    if not matches:
+    if problem:
+        notes.append(problem)
+    elif not matches:
         notes.append("报表中无此商品")
     if cases is not None and abs(cases - round(cases)) > 1e-9:
         notes.append(f"非整箱（箱规 {case:,.0f}）")
@@ -196,12 +240,6 @@ def _boss_decision(
         if line.action == REPLENISH_RETAIL
         else line.region
     )
-    if line.urgent:
-        tier = "P0"
-    elif replaced:
-        tier = min((d.priority or "P2" for d in replaced), default="P1")
-    else:
-        tier = "P1"
     return Decision(
         sku=sku,
         product_id=lead.product_id if lead else f"boss:{line.base}",
@@ -211,9 +249,9 @@ def _boss_decision(
         from_warehouse=line.warehouse,
         to_warehouse=to,
         source_pool=line.pool,
-        reason="外部 adhoc 需求" + ("（紧急 ‼️）" if line.urgent else ""),
+        reason=_reason(line, replaced),
         rule_id="BOSS",
-        priority=tier,
+        priority="P0",  # every external request is P0
         source=SOURCE_BOSS_EDIT if replaced or conflicted else SOURCE_BOSS,
         system_quantity=system_qty,
         note="；".join(notes),
@@ -231,17 +269,14 @@ def merge(
     keep = list(decisions)
     out: list[Decision] = []
     for line in parsed.lines:
-        key = (line.base, line.warehouse, line.kind)
-        replaced = [d for d in keep if _decision_key(d) == key]
-        opposite = (
-            _ADDS if line.kind == KIND_RELEASE else {KIND_RELEASE}
-        )
-        conflicted = [
+        ids = {p.product_id for p in match(line.base, products)[0]}
+        same_place = [
             d for d in keep
-            if base_of(d.sku) == line.base
-            and (d.from_warehouse or "") == line.warehouse
-            and _decision_key(d)[2] in opposite
+            if d.product_id in ids and (d.from_warehouse or "") == line.warehouse
         ]
+        replaced = [d for d in same_place if _decision_key(d)[2] == line.kind]
+        opposite = _ADDS if line.kind == KIND_RELEASE else {KIND_RELEASE}
+        conflicted = [d for d in same_place if _decision_key(d)[2] in opposite]
         gone = {id(d) for d in replaced + conflicted}
         keep = [d for d in keep if id(d) not in gone]
         decision = _boss_decision(line, products, replaced, conflicted)

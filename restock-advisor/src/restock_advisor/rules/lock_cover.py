@@ -102,6 +102,13 @@ class Arrival:
     transport_order: str = ""
     status: str = ""
     quantity_locked: float = 0.0
+    #: The portal's transport-order status code (20 In Transit, 25 Receiving).
+    status_code: Optional[int] = None
+    #: Days past the delivery date (0 when not yet due or undated).
+    days_overdue: float = 0.0
+    #: Set by `mark_unreliable`: this shipment isn't lockable — it's being
+    #: received, or long overdue — so no rule counts it as expected stock.
+    unreliable: bool = False
 
     @property
     def unlocked(self) -> float:
@@ -371,6 +378,10 @@ def _expected_pools(
         arrivals,
         key=lambda a: (not a.eta_known, a.days_until_delivery or 0),
     ):
+        if arrival.unreliable:
+            # Being received or long overdue: not lockable, and already taken
+            # out of `wholesale_expected` by the pipeline (see pipeline.py).
+            continue
         take = min(arrival.unlocked, budget)
         if take <= 0:
             continue
@@ -463,12 +474,15 @@ def parse_arrival(row: dict, today: Optional[date] = None) -> Arrival:
     today = today or date.today()
     delivery_raw = row.get("deliveryDate") or ""
     days: Optional[float] = None
+    overdue = 0.0
     if delivery_raw:
         try:
             delivered = datetime.fromisoformat(delivery_raw).date()
             days = max((delivered - today).days, 0)
+            overdue = max((today - delivered).days, 0)
         except ValueError:
             days = None
+    code = row.get("transportOrderStatus")
     return Arrival(
         # `totalQty` reads 0 on every row despite the portal's grid using it.
         quantity=float(row.get("quantityExpected") or 0),
@@ -477,7 +491,32 @@ def parse_arrival(row: dict, today: Optional[date] = None) -> Arrival:
         transport_order=str(row.get("transportOrderNumber") or ""),
         status=str(row.get("transportOrderStatusName") or ""),
         quantity_locked=float(row.get("quantityLock") or 0),
+        status_code=int(code) if isinstance(code, (int, float)) else None,
+        days_overdue=float(overdue),
     )
+
+
+#: Transport-order status "Receiving" (the portal spells it "Receiveing"):
+#: the goods are being checked in, and the portal won't lock against them.
+STATUS_RECEIVING = 25
+
+#: A shipment more than this many days past its delivery date isn't trusted
+#: to be coming (2026-10-08: one still "In Transit" was due 2024-04-09).
+MAX_OVERDUE_DAYS = 15
+
+
+def is_unreliable(arrival: Arrival, max_overdue_days: float = MAX_OVERDUE_DAYS) -> bool:
+    return arrival.status_code == STATUS_RECEIVING or arrival.days_overdue > max_overdue_days
+
+
+def mark_unreliable(arrivals: dict, max_overdue_days: float = MAX_OVERDUE_DAYS) -> dict:
+    """The same arrivals, each flagged `unreliable` where it applies."""
+    from dataclasses import replace
+
+    return {
+        key: [replace(a, unreliable=is_unreliable(a, max_overdue_days)) for a in rows]
+        for key, rows in arrivals.items()
+    }
 
 
 def blocked_summary(
