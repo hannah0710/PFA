@@ -52,6 +52,38 @@ Each run writes `out/<date>/`:
 | `report.html` | Review page with thumbnails; opens automatically |
 | `raw/rows.json`, `raw/model.json`, `raw/arrivals.json`, `raw/products.json` | The untouched API responses — replayable, and an audit trail. `products.json` is the product master (origin); replays of runs from before it existed skip cross-region transfers |
 
+## Web UI (local)
+
+```bash
+./restock web                 # http://127.0.0.1:8765, opens the browser
+```
+
+Runs on your own machine. 「拉取最新数据」 logs in exactly like `./restock run`
+— a Chrome window opens here — then pulls, saves `out/<date>/raw/` and computes.
+
+| Page | What it's for |
+|---|---|
+| 概览 | Today's P0/P1, counts and pcs per operation, hints, data-freshness warning |
+| 操作清单 | The decisions by operation (P0/P1 first, 「为什么」 shows the arithmetic), external ad-hoc requests merged in, Excel export |
+| 需要关注 | Production orders, suspected delistings, listing changes, data anomalies, gaps no lever fixes |
+| 参数设置 | Every threshold (defaults = the rules' original values); 「试算」 shows the change before 「保存并应用」 |
+| 历史 | Every saved day, recomputable |
+
+**Settings** live in `~/.restock-advisor/settings.json` (`settings.py`); the
+CLI reads the same file. Each computed day snapshots the settings it used to
+`out/<date>/settings.json`, so an old day reopens with its own parameters.
+
+**外部 adhoc 需求** (`boss.py`): paste a request as received (e.g. from the boss) (`Ethel仓释放` / `89156
+2400PC` / `‼️` = urgent) into 操作清单. It's previewed line by line (unread
+lines flagged), then saved to `out/<date>/boss.txt` and merged over the
+system: same SKU + warehouse + operation → the request's quantity; opposite
+direction (release vs lock/transfer) → the system's is dropped; extra lines added.
+SKUs match on the base number (`89156` → `89156-A`, `88873` → the flavour
+family, `87643` → the bundle).
+
+`pipeline.py` holds the run itself (fetch / load / compute), shared by the CLI
+and the web UI.
+
 ## Why an attended login
 
 `POST https://baseserv.pfa.com/Home/Login` requires an image verification code,

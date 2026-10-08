@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>历史</h1>
+<div class="sub">每天拉取的原始数据都保留着，可以随时打开某一天，按当时的参数（或当前参数）重新计算。</div>
+<div class="panel"><div class="scroll"><table>
+  <thead><tr><th>日期</th><th>参数</th><th>外部需求</th><th></th></tr></thead>
+  <tbody>{% for r in rows %}
+    <tr><td><b>{{ r.day }}</b></td><td>{{ '有当时的参数快照' if r.snapshot else '按当前参数' }}</td>
+        <td>{{ '有' if r.boss else '' }}</td>
+        <td><a href="/?d={{ r.day }}">概览</a> · <a href="/actions?d={{ r.day }}">操作清单</a> · <a href="/export?d={{ r.day }}">导出</a></td></tr>
+  {% endfor %}</tbody>
+</table></div></div>
+{% endblock %}

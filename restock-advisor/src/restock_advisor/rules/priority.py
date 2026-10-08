@@ -80,6 +80,20 @@ TRANSFER_P1_DAYS = 7.0
 LOCK_P0_DAYS = 14.0
 LOCK_P1_DAYS = 30.0
 
+
+@dataclass(frozen=True)
+class Tiers:
+    """The day thresholds behind P0/P1/P2/PX, tunable from the settings page."""
+
+    transfer_p0: float = TRANSFER_P0_DAYS
+    transfer_p1: float = TRANSFER_P1_DAYS
+    lock_p0: float = LOCK_P0_DAYS
+    lock_p1: float = LOCK_P1_DAYS
+    px_supply_days: float = PX_SUPPLY_DAYS
+
+
+DEFAULT_TIERS = Tiers()
+
 #: A retail-cover target's `warehouse` -> the region name lock-cover uses for
 #: the same demand line.
 _TARGET_REGION = {"NJ(Heller)": "NJ", "CA": "CA"}
@@ -165,16 +179,17 @@ def _classify_transfer(
     product: ProductRow,
     target: CoverTarget,
     daily_demand: float,
+    tiers: Tiers = DEFAULT_TIERS,
 ) -> str:
     if assessment is None:
         return NONE
     source = _locked_transfer_source(product, target)
-    if source < PX_SUPPLY_DAYS * daily_demand:
+    if source < tiers.px_supply_days * daily_demand:
         return PX
     days = assessment.cover_days
-    if days < TRANSFER_P0_DAYS:
+    if days < tiers.transfer_p0:
         return P0
-    if days < TRANSFER_P1_DAYS:
+    if days < tiers.transfer_p1:
         return P1
     return P2
 
@@ -185,11 +200,12 @@ def _classify_lock(
     region: LockRegion,
     warehouses: Sequence[str],
     daily_demand: float,
+    tiers: Tiers = DEFAULT_TIERS,
 ) -> str:
     if assessment is None:
         return NONE
     source = _unlocked_lock_source(product, region, warehouses)
-    if source < PX_SUPPLY_DAYS * daily_demand:
+    if source < tiers.px_supply_days * daily_demand:
         # This used to be its own "45 days and thin supply" early-warning
         # tier, separate from PX's zero-ish check. Once PX itself became "the
         # rest wouldn't cover a week even fully drained" (rather than a flat
@@ -198,9 +214,9 @@ def _classify_lock(
         # have made the 45-day tier dead code.
         return PX
     days = assessment.cover_days
-    if days < LOCK_P0_DAYS:
+    if days < tiers.lock_p0:
         return P0
-    if days < LOCK_P1_DAYS:
+    if days < tiers.lock_p1:
         return P1
     return P2
 
@@ -211,6 +227,7 @@ def assess_priorities(
     expected_arrivals: Optional[dict] = None,
     retail_rule: Optional[RetailCoverRule] = None,
     lock_rule: Optional[LockCoverRule] = None,
+    tiers: Tiers = DEFAULT_TIERS,
 ) -> list[RegionPriority]:
     """One `RegionPriority` per product per region with a real gap on either
     side. A product with no gap anywhere, or no sales in the last 7 days,
@@ -255,14 +272,14 @@ def assess_priorities(
                 transfer_assessment, target = transfer_entry
                 transfer_daily_demand = target.demand_share * product.demand_daily
                 transfer_priority = _classify_transfer(
-                    transfer_assessment, product, target, transfer_daily_demand
+                    transfer_assessment, product, target, transfer_daily_demand, tiers
                 )
             else:
                 transfer_assessment, transfer_priority = None, NONE
 
             lock_daily_demand = region.demand_share * product.demand_daily
             lock_priority = _classify_lock(
-                lock_assessment, product, region, context.warehouses, lock_daily_demand
+                lock_assessment, product, region, context.warehouses, lock_daily_demand, tiers
             )
 
             results.append(

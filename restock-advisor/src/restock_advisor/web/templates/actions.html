@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>操作清单 · {{ day }}</h1>
+<div class="sub">默认只显示 P0 / P1。点「为什么」看计算过程。外部 adhoc 需求与系统建议冲突时以外部需求为准。</div>
+
+<details class="panel">
+  <summary class="head"><h2>外部 adhoc 需求</h2>
+    <span class="muted">{{ '已应用 ' ~ v.boss_parsed.lines|length ~ ' 条' if v.boss_text else '粘贴收到的需求原文，合并进清单' }}</span>
+  </summary>
+  <div class="body">
+    <form method="post" action="/boss">
+      <input type="hidden" name="d" value="{{ day }}">
+      <textarea name="text" placeholder="Ethel仓释放&#10;89156 2400PC&#10;&#10;洛杉矶锁定库存转电商仓&#10;89579 30PC‼️">{{ v.boss_text }}</textarea>
+      <div class="actions-bar">
+        <button class="btn primary" name="op" value="preview">解析预览</button>
+        {% if v.boss_text %}<button class="btn" name="op" value="clear">清除外部需求</button>{% endif %}
+      </div>
+    </form>
+  </div>
+</details>
+
+<div class="panel">
+  <div class="head">
+    <span class="label">仓库（可多选）</span>
+    <div class="tabs">
+      {% for p in wh_pills %}<a href="{{ p.href }}" class="{{ 'on' if p.on }}">{{ p.name }}</a>{% endfor %}
+    </div>
+    {% if picked_names %}<span class="muted">只看从 {{ picked_names }} 出的操作</span>{% endif %}
+  </div>
+  <div class="head">
+    <span class="label">操作（可多选）</span>
+    <div class="tabs">
+      {% for p in tab_pills %}<a href="{{ p.href }}" class="{{ 'on' if p.on }}">{{ p.name }}{% if p.n is not none %}<span class="n">{{ p.n }}</span>{% endif %}</a>{% endfor %}
+    </div>
+    <span class="grow"></span>
+    {% if all %}<a class="btn small" href="{{ url(all=0) }}">只看 P0/P1</a>
+    {% else %}<a class="btn small" href="{{ url(all=1) }}">显示全部{% if hidden %}（还有 {{ hidden }} 条）{% endif %}</a>{% endif %}
+    <a class="btn small" href="{{ url(only_boss=0 if only_boss else 1) }}">{{ '显示全部来源' if only_boss else '只看外部需求' }}</a>
+    <a class="btn small" href="/export?d={{ day }}">导出 Excel</a>
+  </div>
+  {% if rows %}
+  <div class="scroll"><table>
+    <thead><tr>
+      <th></th><th>商品</th><th>操作</th><th>优先级</th><th class="num">排名</th>
+      <th>从 → 到</th><th class="num">件</th><th class="num">箱</th><th>来源</th><th>原因</th>
+    </tr></thead>
+    <tbody>
+    {% for r in rows %}{% set d = r.d %}
+      <tr>
+        <td>{% if r.thumb %}<img class="thumb" src="{{ r.thumb }}" alt="" loading="lazy">{% endif %}</td>
+        <td><span class="sku">{{ d.sku }}</span><span class="desc">{{ r.name }}</span>
+            {% if r.status and r.status != '正常' %}<span class="note">{{ r.status }}</span>{% endif %}</td>
+        <td class="nowrap">{{ r.zh }}</td>
+        <td>{{ tier(r.tier) }}</td>
+        <td class="num">{{ fmt(d.sales_rank) }}</td>
+        <td style="white-space:nowrap">{{ d.from_warehouse or '' }} → {{ d.to_warehouse or '' }}</td>
+        <td class="num"><b>{{ fmt(d.quantity) }}</b>{% if d.system_quantity is not none and d.system_quantity != d.quantity %}<br><span class="muted"><s>{{ fmt(d.system_quantity) }}</s></span>{% endif %}</td>
+        <td class="num">{{ fmt(d.quantity_cases) }}</td>
+        <td class="nowrap"><span class="src src-{{ d.source }}">{{ d.source }}</span></td>
+        <td style="min-width:200px">
+          {% if d.note %}<div class="note">{{ d.note }}</div>{% endif %}
+          {% if r.listing %}<div class="note">{{ r.listing }}</div>{% endif %}
+          <details class="why"><summary>为什么</summary><div class="box">
+            <div>{{ d.reason }}</div>
+            {% if r.details %}<dl>{% for k, val in r.details %}<dt>{{ k }}</dt><dd>{{ val }}</dd>{% endfor %}</dl>{% endif %}
+            {% if r.basis %}<div class="muted" style="margin-top:4px">需求依据：{{ r.basis }} · 状态：{{ r.status }}</div>{% endif %}
+          </div></details>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <div class="body muted">{{ '所选范围' }}{{ '里没有 P0/P1，点「显示全部」看其余' if not all and hidden else '今天没有建议' }}。</div>
+  {% endif %}
+</div>
+{% endblock %}

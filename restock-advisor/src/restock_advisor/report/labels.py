@@ -80,6 +80,20 @@ def basis_zh(product) -> str:
     return BASIS_ZH.get(v.basis, v.basis) if v else ""
 
 
+REGION_ZH = {"NJ": "美东", "CA": "美西"}
+
+
+def region_zh(region: str) -> str:
+    """'NJ+CA' → '美东、美西'; warehouse names pass through."""
+    return "、".join(REGION_ZH.get(r, r) for r in region.split("+"))
+
+
+def hint_region_zh(hint: ReleaseHint) -> str:
+    """A hint's region for display: regions in Chinese; a data-anomaly hint
+    names a warehouse, shown as is."""
+    return hint.region if hint.kind == HINT_DATA else region_zh(hint.region)
+
+
 def hint_type_zh(hint: ReleaseHint) -> str:
     return {
         HINT_PRODUCTION: "增加生产单",
@@ -95,8 +109,13 @@ def hint_text_zh(hint: ReleaseHint) -> str:
             "请增加生产单"
         )
     if hint.kind == HINT_DELISTED:
+        split = ""
+        if len(hint.by_region) > 1:
+            split = "（" + "、".join(
+                f"{REGION_ZH.get(r, r)} {n:,.0f}" for r, n in hint.by_region
+            ) + "）"
         return (
-            f"疑似下架，已锁定 {hint.locked:,.0f} 件，"
+            f"疑似下架，已锁定 {hint.locked:,.0f} 件{split}，"
             f"建议释放 {hint.suggested_release:,.0f} 件（请确认后操作）"
         )
     if hint.kind == HINT_DATA:

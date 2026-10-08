@@ -70,6 +70,21 @@ class Lane:
     origins: frozenset
     keep_days: int
     fill_days: int
+    #: The destination must have less than this many days of e-com stock.
+    dest_short_days: int = DEST_SHORT_DAYS
+
+
+#: Spellings the product master may use for an origin, beyond its English name.
+ORIGIN_ALIASES = {
+    "india": {"印度"},
+    "turkey": {"türkiye", "turkiye", "土耳其"},
+    "china": {"中国", "中国大陆"},
+}
+
+
+def with_aliases(names) -> frozenset:
+    names = {n.strip().lower() for n in names if n.strip()}
+    return frozenset(names | {a for n in names for a in ORIGIN_ALIASES.get(n, ())})
 
 
 LANES: tuple[Lane, ...] = (
@@ -78,25 +93,37 @@ LANES: tuple[Lane, ...] = (
 )
 
 
-def lane_for(product: ProductRow) -> Optional[Lane]:
+def lane_for(product: ProductRow, lanes: Sequence[Lane] = LANES) -> Optional[Lane]:
     origin = product.origin.strip().lower()
     if not origin:
         return None
-    return next((lane for lane in LANES if origin in lane.origins), None)
+    return next((lane for lane in lanes if origin in lane.origins), None)
 
 
 class CrossRegionRule:
     rule_id = "R4-cross-region"
     priority = 40
 
-    def __init__(self, regions: Sequence[LockRegion] = DEFAULT_REGIONS, top_n: int = TOP_N):
+    def __init__(
+        self,
+        regions: Sequence[LockRegion] = DEFAULT_REGIONS,
+        top_n: int = TOP_N,
+        lanes: Sequence[Lane] = LANES,
+        retail_rule: Optional[RetailCoverRule] = None,
+        lock_rule: Optional[LockCoverRule] = None,
+    ):
         self.regions = {r.name: r for r in regions}
         self.top_n = top_n
+        self.lanes = tuple(lanes)
+        #: The R1 / R2 this run uses — what they take at the source is netted
+        #: out of what can ship, so they must be configured the same way.
+        self.retail_rule = retail_rule or RetailCoverRule()
+        self.lock_rule = lock_rule or LockCoverRule()
 
     def evaluate(
         self, product: ProductRow, context: RuleContext
     ) -> Optional[list[Decision]]:
-        lane = lane_for(product)
+        lane = lane_for(product, self.lanes)
         if lane is None or not product.demand_daily:
             return None
         rank = context.ranks.get(product.product_id)
@@ -115,7 +142,7 @@ class CrossRegionRule:
         source_demand = source.demand_share * product.demand_daily
         dest_ecom = _coverage(product, dst_whs)
         dest_days = dest_ecom / dest_demand
-        if dest_days >= DEST_SHORT_DAYS:
+        if dest_days >= lane.dest_short_days:
             return None
 
         case = product.case_pack if product.case_pack > 0 else 1.0
@@ -136,7 +163,9 @@ class CrossRegionRule:
         if target <= 0:
             return None
 
-        pools = _movable_pools(product, lane.source, src_whs, context)
+        pools = _movable_pools(
+            product, lane.source, src_whs, context, self.retail_rule, self.lock_rule
+        )
         target_cases, _ = round_down_to_cases(target, product.case_pack)
         if not target_cases:
             return None
@@ -189,7 +218,12 @@ class CrossRegionRule:
 
 
 def _movable_pools(
-    product: ProductRow, region: str, warehouses: Sequence[str], context: RuleContext
+    product: ProductRow,
+    region: str,
+    warehouses: Sequence[str],
+    context: RuleContext,
+    retail_rule: Optional[RetailCoverRule] = None,
+    lock_rule: Optional[LockCoverRule] = None,
 ) -> list[tuple[str, str, float]]:
     """(warehouse, pool, qty) at the source, net of what R1/R2 use this run.
 
@@ -199,12 +233,12 @@ def _movable_pools(
     plain = RuleContext(warehouses=context.warehouses, expected_arrivals=context.expected_arrivals, ranks=context.ranks)
 
     locked_used: dict[str, float] = {}
-    for a in RetailCoverRule().assess(product, plain):
+    for a in (retail_rule or RetailCoverRule()).assess(product, plain):
         for alloc in a.allocations:
             locked_used[alloc.source] = locked_used.get(alloc.source, 0.0) + alloc.quantity
 
     saleable_used: dict[str, float] = {}
-    for a in LockCoverRule().assess(product, plain):
+    for a in (lock_rule or LockCoverRule()).assess(product, plain):
         for alloc in a.allocations:
             if alloc.pool == POOL_ON_HAND:
                 saleable_used[alloc.warehouse] = saleable_used.get(alloc.warehouse, 0.0) + alloc.quantity

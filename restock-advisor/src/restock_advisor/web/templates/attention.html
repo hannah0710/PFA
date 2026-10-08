@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>需要关注 · {{ day }}</h1>
+<div class="sub">这些不是 ERP 里直接执行的操作，需要人来判断或跟进。</div>
+
+<div class="tabs" style="margin-bottom:12px">
+  <a href="?d={{ day }}" class="{{ 'on' if not kind }}">全部</a>
+  {% for k, n in kinds.items() %}<a href="?d={{ day }}&kind={{ k }}" class="{{ 'on' if kind == k }}">{{ k }}<span class="n">{{ n }}</span></a>{% endfor %}
+</div>
+
+{% set show_hints = hints | selectattr('type', 'equalto', kind) | list if kind and kind in kinds and kind not in ('直播间 listing 调整', '缺口无法解决（PX / 无货可调）') else (hints if not kind else []) %}
+{% if show_hints %}
+<div class="panel"><div class="head"><h2>提示</h2></div>
+<div class="scroll"><table>
+  <thead><tr><th>类型</th><th>商品</th><th>区域</th><th class="num">排名</th><th>说明</th></tr></thead>
+  <tbody>{% for h in show_hints %}
+    <tr><td><span class="note">{{ h.type }}</span></td><td><span class="sku">{{ h.sku }}</span><span class="desc">{{ h.name }}</span></td>
+        <td>{{ h.region }}</td><td class="num">{{ fmt(h.rank) }}</td><td>{{ h.text }}</td></tr>
+  {% endfor %}</tbody>
+</table></div></div>
+{% endif %}
+
+{% if listing and (not kind or kind == '直播间 listing 调整') %}
+<div class="panel"><div class="head"><h2>直播间 listing 调整</h2><span class="muted">锁的是晚于覆盖天数才到的期货，中间会断货</span></div>
+<div class="scroll"><table>
+  <thead><tr><th>商品</th><th>区域</th><th class="num">排名</th><th>说明</th></tr></thead>
+  <tbody>{% for a in listing %}
+    <tr><td><span class="sku">{{ a.sku }}</span><span class="desc">{{ a.name }}</span></td><td>{{ a.region }}</td>
+        <td class="num">{{ fmt(a.rank) }}</td><td>{{ a.text }}</td></tr>
+  {% endfor %}</tbody>
+</table></div></div>
+{% endif %}
+
+{% if gaps and (not kind or kind.startswith('缺口')) %}
+<div class="panel"><div class="head"><h2>缺口无法用调拨或锁货解决</h2><span class="muted">PX = 源头全部用上也撑不过一周；其余是一箱都凑不出</span></div>
+<div class="scroll"><table>
+  <thead><tr><th>商品</th><th>区域</th><th>类型</th><th>优先级</th><th class="num">排名</th><th class="num">缺口（件）</th><th class="num">覆盖天数</th><th>原因</th></tr></thead>
+  <tbody>{% for a in gaps %}
+    <tr><td><span class="sku">{{ a.sku }}</span><span class="desc">{{ a.description }}</span></td><td>{{ a.region }}</td>
+        <td>{{ '转电商仓' if a.type == 'Transfer' else '锁货' }}</td><td>{{ tier(a.priority) }}</td>
+        <td class="num">{{ fmt(a.sales_rank) }}</td><td class="num">{{ fmt(a.gap) }}</td><td class="num">{{ a.cover_days }}</td>
+        <td style="min-width:240px">{{ a.reason }}</td></tr>
+  {% endfor %}</tbody>
+</table></div></div>
+{% endif %}
+{% endblock %}
