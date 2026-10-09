@@ -119,7 +119,15 @@ def test_unknown_sku_and_part_cases_are_flagged():
     merged = boss.merge([], boss.parse("Heller仓锁定库存转电商仓\n89994 12000PC\n88350 180PC"),
                         [product("88350-A", "b")])
     assert "报表中无此商品" in merged[0].note and merged[0].quantity_cases is None
-    assert "非整箱（箱规 24）" in merged[1].note
+    part = merged[1]
+    assert (part.quantity, part.quantity_cases) == (168, 7)  # 180 pcs = 7.5 cases → 7
+    assert "非整箱：180 件 ÷ 箱规 24 = 7.50 箱，按 7 箱 = 168 件" in part.note
+
+
+def test_under_one_case_rounds_down_to_zero_and_says_so():
+    d = boss.merge([], boss.parse("Ethel仓现货\n88350 12PC"), [product("88350-A", "b")])[0]
+    assert (d.quantity, d.quantity_cases) == (0, 0)
+    assert "不足一箱" in d.note
 
 
 
@@ -175,3 +183,42 @@ def test_every_external_line_is_p0():
     assert [d.priority for d in merged] == ["P0", "P0"]
     assert merged[0].reason == "外部 adhoc 需求；外部需求统一 P0（系统 P2）"
     assert merged[1].reason == "外部 adhoc 需求；外部需求统一 P0"
+
+
+def test_a_futures_note_after_the_quantity_is_read_either_bracket_width():
+    parsed = boss.parse("Ethel仓释放\n87144 1200PC(期货）\n88217 480PC\n\n洛杉矶释放\n60156 1080PC（期货）\n")
+    assert parsed.errors == []
+    notes = {(l.base, l.pool_note, l.pool) for l in parsed.lines}
+    assert notes == {("87144", "期货", "locked-expected"), ("88217", None, None), ("60156", "期货", "locked-expected")}
+    assert parsed.lines[0].operation_zh == "锁定库存释放（期货）"
+    assert all(l.kind == boss.KIND_RELEASE for l in parsed.lines)
+
+
+def test_a_futures_release_says_so_and_still_replaces_the_systems_release():
+    products = [product("87144-A", "a")]
+    system = [decision("87144-A", "a", "RELEASE_LOCK", "NJ(Ethel)", 480, "locked-local")]
+    merged = boss.merge(system, boss.parse("Ethel仓释放\n87144 1200PC(期货）"), products)
+    assert len(merged) == 1
+    d = merged[0]
+    assert (d.source, d.source_pool, d.quantity) == ("外部修改", "locked-expected", 1200)
+    assert "释放期货锁定" in d.reason
+
+
+def test_a_line_note_overrides_the_lock_headers_pool():
+    line = boss.parse("Ethel仓现货\n60603 360PC（期货）‼️").lines[0]
+    assert (line.pool, line.kind, line.urgent) == ("expected", boss.KIND_LOCK_EXPECTED, True)
+
+
+def test_the_whole_10_09_list_parses():
+    text = (Path(__file__).parent / "fixtures" / "boss_2026-10-09.txt").read_text()
+    parsed = boss.parse(text)
+    assert parsed.errors == [] and len(parsed.lines) == 65
+
+
+def test_a_code_missing_from_the_report_takes_its_case_pack_from_the_master():
+    master = [{"id": "w84197", "number": "84197", "saleCaseRate": 24, "name": "Toy"}]
+    merged = boss.merge([], boss.parse("洛杉矶释放\n84197 600PC\nOL87236 600PC"), [], master=master)
+    found, missing = merged
+    assert found.quantity_cases == 25
+    assert "箱规按商品主数据（24 件/箱）" in found.note
+    assert missing.quantity_cases is None and "报表中无此商品" in missing.note

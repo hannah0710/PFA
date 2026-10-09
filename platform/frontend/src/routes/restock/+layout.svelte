@@ -44,7 +44,7 @@
 {#if rs.job?.status === 'failed'}
 	<div class="banner error">拉取失败：{rs.job.message}</div>
 {:else if rs.job?.status === 'done'}
-	<div class="banner ok">{rs.job.label.startsWith('刷新') ? '待审核订单已刷新。' : `已拉取 ${rs.job.result} 的数据。`}</div>
+	<div class="banner ok">{rs.job.label.startsWith('刷新') ? '待审核订单已刷新。' : rs.job.label.startsWith('查找') ? '释放订单已查好。' : `已拉取 ${rs.job.result} 的数据。`}{rs.job.message ? ` ${rs.job.message}` : ''}</div>
 {:else if rs.job?.status === 'running' && rs.job.stage.startsWith('登录')}
 	<div class="banner">如果弹出了 Chrome 登录窗口，请在那里登录（含验证码）。登录后会自动开始拉取。</div>
 {/if}

@@ -88,3 +88,17 @@ def test_attention_history_export(client):
     assert client.get("/api/restock/history").json()[0]["day"] == DAY
     x = client.get("/api/restock/export", params={"d": DAY})
     assert x.status_code == 200 and x.content[:2] == b"PK"
+
+
+def test_export_of_the_current_list_only(client):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    rows = client.get("/api/restock/actions", params={"d": DAY}).json()["rows"]
+    want = [r for r in rows if r["from"] == "CA" and r["tab"] == "lock"]
+    x = client.get("/api/restock/export", params={"d": DAY, "scope": "filtered", "wh": "CA", "tab": "lock", "all": 1})
+    book = load_workbook(BytesIO(x.content))
+    assert book.sheetnames == ["Actions", "筛选条件", "Run Info"]
+    assert book["Actions"].max_row - 1 == len(want)
+    assert dict(book["筛选条件"].iter_rows(values_only=True))["仓库"] == "洛杉矶"

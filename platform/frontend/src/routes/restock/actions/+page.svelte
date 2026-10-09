@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { restockApi, type Actions, type BossPreview } from '$lib/api/restock';
-	import { rs, currentDay, changed, fmt, startPendingFetch } from '$lib/restock/state.svelte';
+	import { rs, currentDay, changed, fmt, startPendingFetch, startReleaseOrdersFetch } from '$lib/restock/state.svelte';
 
 	const params = page.url.searchParams;
 	let tabsOn = $state<string[]>(params.getAll('tab'));
@@ -126,6 +126,25 @@
 	<div class="card" style="margin-bottom:var(--space-3)">
 		<div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-3);flex-wrap:wrap">
 			<div>
+				<div class="card-kicker">释放对应的锁货单（LockStock）</div>
+				<div class="small">
+					{#if data.release_orders.pulled}
+						已查 {data.release_orders.codes} 个货号、{data.release_orders.orders} 张锁货单；每条释放的「原因」里写了从哪几张单释放（可释放 = 锁定 − 已转，按下单时间从早到晚）
+						<span class="text-muted">· 查于 {new Date(data.release_orders.pulled_at ?? '').toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
+					{:else}
+						还没查。点右边按钮，会按每条释放的货号找锁货单，算出从哪张单释放多少。
+					{/if}
+				</div>
+			</div>
+			<button class="btn" disabled={rs.job?.status === 'running'} onclick={() => data && startReleaseOrdersFetch(data.day)}>
+				{data.release_orders.pulled ? '重新查找释放订单' : '查找释放订单'}
+			</button>
+		</div>
+	</div>
+
+	<div class="card" style="margin-bottom:var(--space-3)">
+		<div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-3);flex-wrap:wrap">
+			<div>
 				<div class="card-kicker">外部 adhoc 需求</div>
 				<div class="small">{data.boss_text ? `已应用 ${data.boss_lines} 条` : '粘贴收到的需求原文，合并进清单'}</div>
 			</div>
@@ -198,7 +217,8 @@
 		<span style="margin-left:auto;display:inline-flex;gap:var(--space-2);flex-wrap:wrap">
 			<button class="btn btn-ghost" onclick={() => (showAll = !showAll)}>{showAll ? '只看 P0/P1' : `显示全部${hidden ? `（还有 ${hidden} 条）` : ''}`}</button>
 			<button class="btn btn-ghost" onclick={() => (onlyBoss = !onlyBoss)}>{onlyBoss ? '显示全部来源' : '只看外部需求'}</button>
-			<a class="btn btn-ghost" href={restockApi.exportUrl(data.day)}>导出 Excel</a>
+			<a class="btn" href={restockApi.exportListUrl(data.day, { wh: whsOn, tab: tabsOn, all: showAll, onlyBoss })} title="只导出下面表格里显示的 {shown.length} 条">导出当前清单（{shown.length} 条）</a>
+			<a class="btn btn-ghost" href={restockApi.exportUrl(data.day)} title="全部建议和所有工作表">导出完整 Excel</a>
 		</span>
 	</div>
 

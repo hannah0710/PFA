@@ -64,6 +64,27 @@ Each day lives in `~/.pfa-tools/restock/<date>/` (`PFA_DATA_DIR` moves it):
 CLI reads the same file. Each computed day snapshots the settings it used to
 `<date>/settings.json`, so an old day reopens with its own parameters.
 
+**Already ordered, waiting approval** (`pending.py`): Wait Auditing online
+orders (biz.pfa.com/order/online-manage, MY TRADING and MY SALES) aren't in
+the report's own wait-audit lock columns, so a suggestion acted on yesterday
+came back the next morning. Each pull — and 「刷新待审核订单」 on 操作清单,
+which also refreshes the product master — saves them to `raw/pending.json`.
+Their lines come off both the system's suggestions and the external
+requests, matched on wholesale product + warehouse + operation:
+
+- an order with a destination warehouse (Booking into "… (E-commerce)",
+  Transfer, External WH) counts as 锁定库存转电商仓;
+- a LockStock order counts as 锁货 (the line's isExpectedLock decides
+  whether expected or on-hand locks go first).
+
+A suggestion with nothing left is dropped; what's left is rounded up to whole
+cases, and the note says 「已扣除待审核订单 #单号 N 件」. On 10-09, the 3 pending
+orders removed 16 rows and reduced 1.
+
+External-request quantities that aren't whole cases are rounded **down** to
+whole cases; the note keeps the original. A code the report doesn't carry
+takes its case pack from the product master (`saleCaseRate`).
+
 **外部 adhoc 需求** (`boss.py`): paste a request as received (e.g. from the boss) (`Ethel仓释放` / `89156
 2400PC` / `‼️` = urgent) into 操作清单. It's previewed line by line (unread
 lines flagged), then saved to `<date>/boss.txt` and merged over the

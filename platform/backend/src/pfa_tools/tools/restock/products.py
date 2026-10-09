@@ -33,6 +33,10 @@ KEPT_FIELDS = (
     "categoryEnglishName",
     "enabled",
     "isActive",
+    # Case pack (pieces) — for codes in an external request that the report
+    # doesn't carry (no e-commerce row), so they can still be sized in cases.
+    "saleCaseRate",
+    "name",
 )
 
 
