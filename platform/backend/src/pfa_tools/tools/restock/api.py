@@ -1,0 +1,529 @@
+"""/api/restock — what the restock pages call.
+
+A day's raw/ folder is computed under that day's settings snapshot (or the
+current settings) with the external ad-hoc list merged in, and cached until
+the data, settings or list change — the same as the old ./restock web.
+"""
+
+import tempfile
+import threading
+from collections import Counter
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Optional
+from urllib.parse import quote
+
+from fastapi import APIRouter, Body, HTTPException
+from fastapi.responses import Response
+from pydantic import ValidationError
+
+from pfa_tools.core import jobs
+from pfa_tools.integrations.pfa.auth import tokens
+from pfa_tools.integrations.pfa.client import PfaApiError
+from pfa_tools.tools.restock import boss, config, pending, pipeline, same_product
+from pfa_tools.tools.restock import settings as settings_mod
+from pfa_tools.tools.restock.products import display_code
+from pfa_tools.tools.restock.report.html import _attention_views
+from pfa_tools.tools.restock.report.labels import (
+    basis_zh,
+    chinese_action,
+    cross_region_notes_zh,
+    hint_region_zh,
+    hint_text_zh,
+    hint_type_zh,
+    listing_alert_text_zh,
+    listing_alert_zh,
+    status_zh,
+)
+from pfa_tools.tools.restock.rules.priority import P0, P1, RANK, priority_for_decision
+from pfa_tools.tools.restock.settings import Settings
+from pfa_tools.tools.restock.wash import thumbnail_url
+
+router = APIRouter(prefix="/api/restock", tags=["restock"])
+TOOL = "restock"
+
+TABS = [
+    ("transfer", "锁定库存转电商仓", "REPLENISH_RETAIL"),
+    ("lock", "锁货", "LOCK_STOCK"),
+    ("release", "锁定库存释放", "RELEASE_LOCK"),
+    ("cross", "异地调拨", "CROSS_REGION_TRANSFER"),
+]
+ACTION_TAB = {action: key for key, _, action in TABS}
+
+#: Warehouse filter on 操作清单 — where the operation is carried out.
+WAREHOUSES = [("NJ(Ethel)", "Ethel"), ("NJ(Heller)", "Heller"), ("CA", "洛杉矶")]
+
+VERDICT_ZH = {
+    "dc temu": "DC Temu 已剔除",
+    "overdue": "逾期太久已剔除",
+    "low price": "价格过低已剔除",
+    "counted": "计入",
+    "counted, price unknown": "计入（价格未知）",
+}
+
+DETAIL_LABELS = {
+    "cover_days": "当前覆盖天数",
+    "required_days": "目标天数",
+    "daily_demand": "区域日需求（件/天）",
+    "available": "现有（件）",
+    "required": "需要（件）",
+    "shortfall": "缺口（件）",
+    "need_cases": "缺口（箱）",
+    "unfilled": "仍未补上（件）",
+    "source_available": "来源可用（件）",
+    "arrival_days": "期货几天后到",
+    "stockout_gap_days": "断货天数",
+}
+
+
+@dataclass
+class View:
+    """Everything a page shows for one day."""
+
+    day: str
+    result: pipeline.RunResult
+    decisions: list  # system decisions with the external list merged in
+    boss_text: str
+    boss_parsed: boss.Parsed
+    settings_source: str  # "当时的参数快照" or "当前参数"
+
+
+_cache: dict[tuple, View] = {}
+_cache_lock = threading.Lock()
+
+
+# --- data -------------------------------------------------------------------------
+
+
+def out_dir() -> Path:
+    return config.OUT_DIR
+
+
+def days() -> list[str]:
+    root = out_dir()
+    if not root.exists():
+        return []
+    return sorted(
+        (d.name for d in root.glob("????-??-??") if (d / "raw" / "rows.json").exists()),
+        reverse=True,
+    )
+
+
+def pick_day(d: Optional[str]) -> str:
+    available = days()
+    if d in available:
+        return d
+    if d:
+        raise HTTPException(404, f"没有 {d} 的数据")
+    if not available:
+        raise HTTPException(404, "还没有数据")
+    return available[0]
+
+
+def day_settings(day: str) -> tuple[Settings, str]:
+    snap = out_dir() / day / "settings.json"
+    if snap.exists():
+        try:
+            return Settings.model_validate_json(snap.read_text(encoding="utf-8")), "当时的参数快照"
+        except ValidationError:
+            pass
+    return settings_mod.load(), "当前参数"
+
+
+def boss_path(day: str) -> Path:
+    return out_dir() / day / "boss.txt"
+
+
+def view(day: str) -> View:
+    raw_dir = out_dir() / day / "raw"
+    s, source = day_settings(day)
+    text = boss_path(day).read_text(encoding="utf-8") if boss_path(day).exists() else ""
+    key = (day, s.model_dump_json(), (raw_dir / "rows.json").stat().st_mtime, text)
+    with _cache_lock:
+        if key not in _cache:
+            result = pipeline.compute(pipeline.load(raw_dir), s)
+            parsed = boss.parse(text)
+            ranks = {p.product_id: i for i, p in enumerate(result.ranked, start=1)}
+            merged = boss.merge(result.decisions, parsed, result.ranked, ranks)
+            _cache.clear()
+            _cache[key] = View(day, result, merged, text, parsed, source)
+        return _cache[key]
+
+
+def _num(value) -> str:
+    if isinstance(value, float) and not value.is_integer():
+        return f"{value:,.1f}"
+    return f"{value:,.0f}" if isinstance(value, (int, float)) else str(value)
+
+
+def decision_rows(v: View) -> list[dict]:
+    products = {p.product_id: p for p in v.result.ranked}
+    index = v.result.priority_index
+    rows = []
+    for d in v.decisions:
+        p = products.get(d.product_id)
+        tier = d.priority or priority_for_decision(d, index)
+        rows.append({
+            "code": display_code(d.sku, v.result.codes),
+            "sku": d.sku,
+            "product_id": d.product_id,
+            "name": p.name if p else "",
+            "thumb": thumbnail_url(p.image_path) if p else None,
+            "status": status_zh(p) if p else "",
+            "basis": basis_zh(p) if p else "",
+            "action": d.action,
+            "tab": ACTION_TAB.get(d.action, "transfer"),
+            "zh": chinese_action(d) or d.action,
+            "tier": tier,
+            "sales_rank": d.sales_rank,
+            "from": d.from_warehouse or "",
+            "to": d.to_warehouse or "",
+            "quantity": d.quantity,
+            "system_quantity": d.system_quantity,
+            "cases": d.quantity_cases,
+            "source": d.source,
+            "note": d.note,
+            "listing": listing_alert_zh(d),
+            "reason": d.reason,
+            "details": [[DETAIL_LABELS[k], _num(x)] for k, x in d.details.items() if k in DETAIL_LABELS],
+        })
+    rows.sort(key=lambda r: (RANK.get(r["tier"], 9), -(r["quantity"] or 0)))
+    return rows
+
+
+def summary(v: View, rows: list[dict]) -> dict:
+    by_tab = {}
+    for key, label, _ in TABS:
+        mine = [r for r in rows if r["tab"] == key]
+        by_tab[key] = {
+            "label": label,
+            "count": len(mine),
+            "cases": sum(r["cases"] or 0 for r in mine),
+            "pcs": sum(r["quantity"] or 0 for r in mine),
+            "urgent": sum(1 for r in mine if r["tier"] in (P0, P1)),
+        }
+    return {
+        "tabs": by_tab,
+        "p0": sum(1 for r in rows if r["tier"] == P0),
+        "p1": sum(1 for r in rows if r["tier"] == P1),
+        "hints": dict(Counter(hint_type_zh(h) for h in v.result.hints)),
+        "listing": len(v.result.listing),
+        "attention": sum(
+            int(rp.transfer_needs_attention) + int(rp.lock_needs_attention) for rp in v.result.priorities
+        ),
+        "boss": sum(1 for r in rows if r["source"] != boss.SOURCE_SYSTEM),
+    }
+
+
+# --- pages ------------------------------------------------------------------------
+
+
+@router.get("/meta")
+def meta() -> dict:
+    running = jobs.running(TOOL)
+    return {
+        "days": days(),
+        "tabs": [{"key": k, "label": label} for k, label, _ in TABS],
+        "warehouses": [{"code": c, "name": n} for c, n in WAREHOUSES],
+        "job": running.as_dict() if running else None,
+        "logged_in": tokens.logged_in,
+    }
+
+
+@router.get("/overview")
+def overview(d: Optional[str] = None) -> dict:
+    day = pick_day(d)
+    v = view(day)
+    r = v.result
+    return {
+        "day": day,
+        "products": len(r.ranked),
+        "jewelry": r.jewelry,
+        "latest_recorded": bool(r.day_mode.latest_recorded),
+        "settings_source": v.settings_source,
+        "stale": list(r.stale) if r.stale else None,
+        "summary": summary(v, decision_rows(v)),
+        "notes": list(r.notes),
+        "pending": _pending_summary(v),
+        "order_verdicts": [
+            {"label": VERDICT_ZH.get(k, k), "count": n} for k, n in (r.order_verdicts or Counter()).most_common()
+        ],
+    }
+
+
+@router.get("/actions")
+def actions(d: Optional[str] = None) -> dict:
+    day = pick_day(d)
+    v = view(day)
+    return {
+        "day": day,
+        "rows": decision_rows(v),
+        "boss_text": v.boss_text,
+        "boss_lines": len(v.boss_parsed.lines),
+        "pending": _pending_summary(v),
+    }
+
+
+def _pending_summary(v: View) -> dict:
+    a = v.result.pending
+    if a is None or v.result.raw.pending is None:
+        return {"pulled": False}
+    return {
+        "pulled": True, "pulled_at": a.pulled_at, "orders": a.orders,
+        "dropped": a.dropped, "reduced": a.reduced,
+        "lines": [
+            {
+                "order": l.order, "trade": l.trade, "warehouse": l.warehouse,
+                "item": l.item, "quantity": l.quantity, "deducted": l.deducted,
+                "matched": [display_code(x, v.result.codes) for x in dict.fromkeys(l.matched)],
+                "why": l.why,
+            }
+            for l in a.lines
+        ],
+    }
+
+
+@router.post("/boss/preview")
+def boss_preview(body: dict = Body(...)) -> dict:
+    day = pick_day(body.get("d"))
+    text = str(body.get("text") or "")
+    v = view(day)
+    parsed = boss.parse(text)
+    merged = boss.merge(v.result.decisions, parsed, v.result.ranked)
+    external = [x for x in merged if x.source != boss.SOURCE_SYSTEM]
+    lines = []
+    for line, dec in zip(parsed.lines, external):
+        lines.append({
+            "line_no": line.line_no, "text": line.text, "warehouse": line.warehouse,
+            "operation": boss.OPERATION_ZH[line.kind], "code": display_code(dec.sku, v.result.codes),
+            "quantity": line.quantity, "cases": dec.quantity_cases, "urgent": line.urgent,
+            "note": dec.note, "source": dec.source,
+        })
+    return {
+        "day": day,
+        "lines": lines,
+        "errors": [{"line": no, "text": t, "why": why} for no, t, why in parsed.errors],
+    }
+
+
+@router.put("/boss")
+def boss_apply(body: dict = Body(...)) -> dict:
+    day = pick_day(body.get("d"))
+    text = str(body.get("text") or "")
+    if text.strip():
+        boss_path(day).write_text(text, encoding="utf-8")
+    else:
+        boss_path(day).unlink(missing_ok=True)
+    return {"day": day, "lines": len(boss.parse(text).lines)}
+
+
+@router.get("/attention")
+def attention(d: Optional[str] = None) -> dict:
+    day = pick_day(d)
+    v = view(day)
+    codes = v.result.codes
+    descriptions = {p.product_id: p.name for p in v.result.ranked}
+    gaps = [
+        {
+            "code": display_code(a.sku, codes), "name": a.description, "region": a.region,
+            "type": "转电商仓" if a.type == "Transfer" else "锁货", "tier": a.priority,
+            "sales_rank": a.sales_rank, "gap": a.gap, "cover_days": a.cover_days, "reason": a.reason,
+        }
+        for a in _attention_views(v.result.priorities, descriptions, cross_region_notes_zh(v.decisions))
+    ]
+    hints = [
+        {"type": hint_type_zh(h), "code": display_code(h.sku, codes), "name": descriptions.get(h.product_id, ""),
+         "region": hint_region_zh(h), "sales_rank": h.sales_rank, "text": hint_text_zh(h)}
+        for h in v.result.hints
+    ]
+    listing = [
+        {"code": display_code(a.sku, codes), "name": descriptions.get(a.product_id, ""), "region": a.region,
+         "sales_rank": a.sales_rank, "text": listing_alert_text_zh(a)}
+        for a in v.result.listing
+    ]
+    return {"day": day, "hints": hints, "listing": listing, "gaps": gaps}
+
+
+# --- settings ---------------------------------------------------------------------
+
+
+def _lists() -> list[list[str]]:
+    return [
+        ["同款合并", "；".join(" = ".join(g) for g in same_product.GROUPS)],
+        ["排除的分类", "Jewelry（饰品）"],
+        ["电商专用前缀（不释放）", "OL"],
+        ["DC Temu 客户 code", config.DC_TEMU_CUSTOMER_CODE],
+        ["仓库 → 地区", "；".join(f"{k} → {'美东' if r == 'NJ' else '美西'}" for k, r in config.ORDER_WAREHOUSE_REGION.items())],
+    ]
+
+
+@router.get("/settings")
+def get_settings() -> dict:
+    return {
+        "current": settings_mod.load().model_dump(),
+        "defaults": Settings().model_dump(),
+        "groups": [
+            {"group": g, "fields": [{"name": n, **meta} for n, meta in fields]}
+            for g, fields in settings_mod.fields_by_group()
+        ],
+        "lists": _lists(),
+    }
+
+
+def _validated(body: dict) -> Settings:
+    values = {k: x for k, x in body.items() if k in Settings.model_fields}
+    try:
+        return Settings(**values)
+    except ValidationError as exc:
+        raise HTTPException(422, [e["msg"] for e in exc.errors()])
+
+
+@router.put("/settings")
+def save_settings(body: dict = Body(...), d: Optional[str] = None) -> dict:
+    """Save, and apply to the day being looked at (its settings snapshot)."""
+    s = _validated(body)
+    settings_mod.save(s)
+    if d in days():
+        settings_mod.snapshot(s, out_dir() / d)
+    return get_settings()
+
+
+@router.post("/settings/reset")
+def reset_settings(d: Optional[str] = None) -> dict:
+    settings_mod.save(Settings())
+    if d in days():
+        settings_mod.snapshot(Settings(), out_dir() / d)
+    return get_settings()
+
+
+@router.post("/settings/trial")
+def trial(body: dict = Body(...), d: Optional[str] = None) -> dict:
+    """Per operation: count and pcs under the day's settings vs these, and the
+    SKUs that appear or disappear."""
+    draft = _validated(body)
+    day = pick_day(d)
+    raw = pipeline.load(out_dir() / day / "raw")
+    before = pipeline.compute(raw, day_settings(day)[0])
+    after = pipeline.compute(raw, draft)
+    rows = []
+    for _, label, action in TABS:
+        b = [x for x in before.decisions if x.action == action]
+        a = [x for x in after.decisions if x.action == action]
+        bs = {display_code(x.sku, before.codes) for x in b}
+        as_ = {display_code(x.sku, after.codes) for x in a}
+        rows.append({
+            "label": label,
+            "count": [len(b), len(a)],
+            "pcs": [sum(x.quantity or 0 for x in b), sum(x.quantity or 0 for x in a)],
+            "added": sorted(as_ - bs)[:30],
+            "removed": sorted(bs - as_)[:30],
+        })
+    return {"day": day, "rows": rows}
+
+
+@router.post("/recompute")
+def recompute(body: dict = Body(...)) -> dict:
+    """Recompute a day under the current settings (replaces its snapshot)."""
+    day = pick_day(body.get("d"))
+    settings_mod.snapshot(settings_mod.load(), out_dir() / day)
+    with _cache_lock:
+        _cache.clear()
+    return {"day": day}
+
+
+@router.get("/history")
+def history() -> list[dict]:
+    return [
+        {
+            "day": day,
+            "snapshot": (out_dir() / day / "settings.json").exists(),
+            "boss": (out_dir() / day / "boss.txt").exists(),
+        }
+        for day in days()
+    ]
+
+
+@router.get("/export")
+def export(d: Optional[str] = None) -> Response:
+    from pfa_tools.tools.restock.report.workbook import write_workbook
+
+    day = pick_day(d)
+    v = view(day)
+    r = v.result
+    with tempfile.TemporaryDirectory() as tmp:
+        path = write_workbook(
+            Path(tmp) / "decisions.xlsx", r.ranked, r.warehouses, v.decisions,
+            r.manifest(), r.priorities, r.listing, r.hints, codes=r.codes,
+        )
+        data = path.read_bytes()
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'restock-{day}.xlsx')}"},
+    )
+
+
+# --- pull -------------------------------------------------------------------------
+
+
+def _pull(job: jobs.Job) -> str:
+    today = date.today().isoformat()
+    job.progress("登录（请在弹出的 Chrome 窗口里登录）")
+    token = tokens.get()
+    s = settings_mod.load()
+    try:
+        pipeline.fetch(out_dir() / today / "raw", token, s, log=lambda m: job.progress(m))
+    except PfaApiError as exc:
+        if exc.is_auth_error:
+            tokens.forget()
+            raise RuntimeError("登录已失效，请重新拉取（会再弹出登录窗口）。") from exc
+        raise
+    settings_mod.snapshot(s, out_dir() / today)
+    with _cache_lock:
+        _cache.clear()
+    return today
+
+
+def _pull_pending(day: str, job: jobs.Job) -> str:
+    """Only the Wait Auditing online orders, for an already pulled day."""
+    from pfa_tools.tools.restock.client import RestockClient
+
+    job.progress("登录（请在弹出的 Chrome 窗口里登录）")
+    token = tokens.get()
+    try:
+        with RestockClient(token) as client:
+            pending.fetch(client, out_dir() / day / "raw", log=lambda m: job.progress(m))
+    except PfaApiError as exc:
+        if exc.is_auth_error:
+            tokens.forget()
+            raise RuntimeError("登录已失效，请重新刷新（会再弹出登录窗口）。") from exc
+        raise
+    with _cache_lock:
+        _cache.clear()
+    return day
+
+
+@router.post("/pending/fetch")
+def fetch_pending(body: dict = Body(...)) -> dict:
+    day = pick_day(body.get("d"))
+    running = jobs.running(TOOL)
+    if running:
+        return running.as_dict()
+    return jobs.start(TOOL, f"刷新 {day} 的待审核订单", lambda j: _pull_pending(day, j)).as_dict()
+
+
+@router.post("/fetch")
+def fetch() -> dict:
+    running = jobs.running(TOOL)
+    if running:
+        return running.as_dict()
+    return jobs.start(TOOL, "拉取补货数据", _pull).as_dict()
+
+
+@router.get("/jobs/{job_id}")
+def job_status(job_id: str) -> dict:
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "没有这个任务")
+    return job.as_dict()

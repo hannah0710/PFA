@@ -1,0 +1,288 @@
+"""Pull a warehouse's confirmed orders from biz.pfa.com, order first.
+
+Starting from stock reports misses products: a product can belong to one
+company (MS) while its stock sits in another's warehouse (MT) — 84113's
+DBB3FU did. So the pull starts from the orders:
+
+1. OrderLockPaged, no product, the warehouse, status Confirmed: every order
+   holding stock there → the order list (and every confirmed number, to
+   notice orders that disappear between pulls).
+2. OrderDetails for each order within the ship-date horizon: header + lines,
+   each line's unlocked stock at this warehouse (stocks[].quantityFree).
+3. OrderLockPaged per product: how much each order has locked of it, on
+   hand and on in-transit stock (OrderDetails doesn't say).
+4. OrderExpectedSubPaged per line locked on in-transit stock and still short:
+   which shipments / containers, ETA, how many.
+5. StockExpectedPaged per such product, in transit and overdue: what each
+   container carries and how much is still unlocked (for re-lock hints and
+   the container contents view).
+
+About 1,000 requests for 270 orders, 6 at a time.
+"""
+
+from datetime import date, datetime, timedelta
+from typing import Callable, Optional
+
+from pfa_tools.integrations.pfa import endpoints as ep
+from pfa_tools.integrations.pfa.client import PfaApiError, PfaClient
+from pfa_tools.integrations.pfa.ids import WAREHOUSES
+from pfa_tools.tools.fulfillment.models import (
+    ContainerLock, Incoming, Line, Order, Snapshot, day, split_order_no,
+)
+
+Progress = Callable[[str, int, int], None]
+
+
+def _noop(stage: str, done: int = 0, total: int = 0) -> None:
+    pass
+
+
+def order_lock_filter(client: PfaClient, corp_id: str, warehouse_id: str) -> dict:
+    """OrderLockPaged's filter for every confirmed order at the warehouse.
+
+    The default filter comes from StockSelectView, which only answers for a
+    real product (the portal opens it from a product row) — so any product
+    from the master is used to get it, and productId is then cleared: with no
+    product, OrderLockPaged lists the warehouse's locks for all products.
+    """
+    products = client.paged(
+        ep.PRODUCT_PAGED, client.default_filter(ep.PRODUCT_MANAGE),
+        sort="updateTime", order="desc", page_size=1, max_pages=1,
+    )
+    if not products or not products[0].get("id"):
+        raise RuntimeError("商品主数据为空，拿不到订单查询的默认条件")
+    base = client.default_filter(ep.STOCK_SELECT_VIEW, productId=products[0]["id"], corpId=corp_id)
+    return {**base, "corpId": corp_id, "warehouseId": warehouse_id, "statuses": [ep.ORDER_CONFIRMED], "productId": ""}
+
+
+def fetch(
+    client: PfaClient,
+    warehouse: str,
+    horizon_days: int = 30,
+    as_of: Optional[date] = None,
+    progress: Progress = _noop,
+) -> dict:
+    """The raw API responses for one warehouse (see build() for the shape)."""
+    warehouse_id, corp_id = WAREHOUSES[warehouse]
+    as_of = as_of or date.today()
+    pulled_at = datetime.now().astimezone()
+
+    # 1. every confirmed order holding stock at the warehouse
+    progress("订单清单", 0, 0)
+    base = order_lock_filter(client, corp_id, warehouse_id)
+    lock_rows = client.paged(ep.ORDER_LOCK_PAGED, base, sort="createTime", order="desc")
+    horizon = as_of + timedelta(days=horizon_days)
+    order_ids: dict[str, str] = {}
+    for row in lock_rows:
+        ship = day(row.get("expectedDate"))
+        if row.get("id") and (ship is None or ship <= horizon):
+            order_ids.setdefault(row["id"], str(row.get("number") or ""))
+
+    # 2. each order's header and lines
+    ids = list(order_ids)
+    details = client.map(
+        lambda oid: client.get(ep.ORDER_DETAILS, id=oid) or {},
+        ids,
+        lambda d, t: progress("订单明细", d, t),
+    )
+    details_by_id = dict(zip(ids, details))
+
+    # 3. per product: each order's locks
+    products = sorted({
+        s.get("productId") for d in details for s in ((d.get("order") or {}).get("subs") or [])
+        if s.get("productId")
+    })
+    product_locks = client.map(
+        lambda pid: client.paged(ep.ORDER_LOCK_PAGED, {**base, "productId": pid}, sort="createTime", order="desc"),
+        products,
+        lambda d, t: progress("逐 SKU 锁货", d, t),
+    )
+    locks_by_product = dict(zip(products, product_locks))
+
+    # 4. shipments the short lines are locked on
+    raw = {
+        "version": 1, "pulled_at": pulled_at.isoformat(), "as_of": as_of.isoformat(),
+        "warehouse": warehouse, "warehouse_id": warehouse_id, "corp_id": corp_id,
+        "horizon_days": horizon_days, "lock_rows": lock_rows, "details": details_by_id,
+        "product_locks": locks_by_product,
+    }
+    snapshot = build(raw)
+    wanted = [
+        (o.id, l.product_id) for o in snapshot.orders for l in o.lines
+        if l.short > 0 and l.lock_expected > 0
+    ]
+    # Steps 4–5 only add the container side. If one fails, the pull is still
+    # worth saving (A / B / C stand on steps 1–3); the failure is shown.
+    raw["warnings"] = []
+    raw["expected_subs"] = {}
+    try:
+        sub_filter: dict = {}
+        if wanted:
+            sub_filter = client.default_filter(
+                ep.ORDER_EXPECTED_SUB_SELECT_VIEW, orderId=wanted[0][0], productId=wanted[0][1]
+            )
+            if not sub_filter.get("corpId"):
+                sub_filter["corpId"] = corp_id
+        subs = client.map(
+            lambda pair: client.paged(
+                ep.ORDER_EXPECTED_SUB_PAGED, {**sub_filter, "orderId": pair[0], "productId": pair[1]},
+                sort="systemNumber",
+            ),
+            wanted,
+            lambda d, t: progress("锁定的在途柜", d, t),
+        )
+        raw["expected_subs"] = {f"{oid}|{pid}": rows for (oid, pid), rows in zip(wanted, subs)}
+    except PfaApiError as exc:
+        if exc.is_auth_error:
+            raise
+        raw["warnings"].append(f"锁定的在途柜（OrderExpectedSub）没取到：{exc}")
+
+    # 5. what those products have in transit
+    raw["incoming"] = {}
+    try:
+        short_products = sorted({pid for _, pid in wanted})
+        incoming_filter: dict = {}
+        if short_products:
+            incoming_filter = client.default_filter(ep.STOCK_EXPECTED_SELECT_VIEW, productId=short_products[0])
+            incoming_filter["corpId"] = incoming_filter.get("corpId") or corp_id
+            if "warehouseId" in incoming_filter:
+                incoming_filter["warehouseId"] = warehouse_id
+        pairs = [(pid, t) for pid in short_products for t in (ep.EXPECTED_IN_TRANSIT, ep.EXPECTED_OVERDUE)]
+        incoming = client.map(
+            lambda pair: client.paged(
+                ep.STOCK_EXPECTED_PAGED, {**incoming_filter, "productId": pair[0], "expectedType": pair[1]},
+                sort="deliveryDate",
+            ),
+            pairs,
+            lambda d, t: progress("在途库存", d, t),
+        )
+        for (pid, kind), rows in zip(pairs, incoming):
+            raw["incoming"].setdefault(pid, {})[str(kind)] = rows
+    except PfaApiError as exc:
+        if exc.is_auth_error:
+            raise
+        raw["warnings"].append(f"在途库存（StockExpected）没取到：{exc}")
+    raw["requests"] = client.requests
+    return raw
+
+
+def build(raw: dict) -> Snapshot:
+    """Raw responses → Snapshot. Works on a partial raw too (steps 1–3)."""
+    warehouse_id = raw.get("warehouse_id") or ""
+    locks: dict[tuple[str, str], list[float]] = {}
+    for pid, rows in (raw.get("product_locks") or {}).items():
+        for row in rows or []:
+            key = (str(row.get("number") or ""), pid)
+            acc = locks.setdefault(key, [0.0, 0.0])
+            acc[0] += float(row.get("quantityLock") or 0)
+            acc[1] += float(row.get("quantityExpectedLock") or 0)
+
+    orders: list[Order] = []
+    for oid, resp in (raw.get("details") or {}).items():
+        o = (resp or {}).get("order") or {}
+        if not o:
+            continue
+        number = str(o.get("number") or "")
+        merged: dict[str, Line] = {}
+        for s in o.get("subs") or []:
+            pid = s.get("productId") or ""
+            item = str(s.get("number") or pid)
+            qty = float(s.get("quantityTotal") if s.get("quantityTotal") is not None else s.get("quantity") or 0)
+            if item in merged:
+                merged[item].quantity += qty
+                continue
+            stock = next((x for x in s.get("stocks") or [] if x.get("warehouseId") == warehouse_id), {})
+            lock_total, lock_expected = locks.get((number, pid), [0.0, 0.0])
+            merged[item] = Line(
+                item=item, product_id=pid, name=s.get("name") or s.get("englishName") or s.get("description") or "",
+                quantity=qty, case_pack=float(s.get("rate") or 0),
+                lock_total=lock_total, lock_expected=lock_expected,
+                free=float(stock.get("quantityFree") or 0),
+            )
+        so, agent = split_order_no(number, o.get("externalNumber"))
+        orders.append(Order(
+            id=o.get("id") or oid, number=so, agent_no=agent,
+            ship_date=day(o.get("expectedDate")), cancel_date=day(o.get("cancelDate")),
+            customer_id=o.get("customerId") or "", customer=o.get("customerName") or "",
+            rep=(o.get("repName") or "").strip(), corp=o.get("corpName") or "",
+            external_corp=o.get("externalCorpName") or "", po_number=o.get("poNumber") or "",
+            amount=float(o.get("amount") or 0), pallets=float(o.get("pallets") or 0),
+            arrival_status=o.get("arrivalStatusName") or "", note=o.get("bak") or "",
+            lines=list(merged.values()),
+        ))
+
+    number_of = {o.id: o.number for o in orders}
+    item_of = {(o.id, l.product_id): l.item for o in orders for l in o.lines}
+    container_locks = []
+    for key, rows in (raw.get("expected_subs") or {}).items():
+        oid, pid = key.split("|", 1)
+        for r in rows or []:
+            container_locks.append(ContainerLock(
+                order_number=number_of.get(oid, ""), item=item_of.get((oid, pid), ""), product_id=pid,
+                quantity=float(r.get("transportLockedQuantity") or 0), eta=day(r.get("stockExpectedDate")),
+                container=r.get("transportContainerNo") or "", loading_order=r.get("transportOrderNo") or "",
+                shipment=r.get("transportOrderNumber") or "",
+                status=r.get("transportStatusName") or str(r.get("transportStatus") or ""),
+                transport_type=r.get("transportTypeName") or str(r.get("transportType") or ""),
+            ))
+
+    incoming = []
+    for pid, by_kind in (raw.get("incoming") or {}).items():
+        for kind, rows in (by_kind or {}).items():
+            for r in rows or []:
+                incoming.append(Incoming(
+                    product_id=pid, item=str(r.get("number") or ""), eta=day(r.get("deliveryDate")),
+                    quantity=float(r.get("quantityExpected") or 0),
+                    quantity_locked=float(r.get("quantityExpectedLock") or 0),
+                    container=r.get("containerNumber") or "", loading_order=r.get("orderNumber") or "",
+                    shipment=r.get("transportOrderNumber") or "", overdue=str(kind) == str(ep.EXPECTED_OVERDUE),
+                ))
+
+    pulled = datetime.fromisoformat(raw["pulled_at"]) if raw.get("pulled_at") else datetime.now().astimezone()
+    return Snapshot(
+        pulled_at=pulled, warehouse=raw.get("warehouse") or "", warehouse_id=warehouse_id, source="live",
+        as_of=date.fromisoformat(raw["as_of"]) if raw.get("as_of") else pulled.date(),
+        horizon_days=int(raw.get("horizon_days") or 30), orders=orders,
+        confirmed_numbers=sorted({str(r.get("number") or "") for r in raw.get("lock_rows") or []} - {""}),
+        container_locks=container_locks, incoming=incoming, requests=int(raw.get("requests") or 0),
+        warnings=list(raw.get("warnings") or []),
+    )
+
+
+def probe(client: PfaClient, warehouse: str) -> dict:
+    """One sample response from each endpoint, to check field names."""
+    warehouse_id, corp_id = WAREHOUSES[warehouse]
+    out: dict = {}
+    base = order_lock_filter(client, corp_id, warehouse_id)
+    out["OrderLockPaged.filter"] = base
+    rows = client.paged(ep.ORDER_LOCK_PAGED, base, sort="createTime", order="desc", max_pages=1, page_size=5)
+    out["OrderLockPaged(all)"] = rows[:2]
+    if not rows:
+        return out
+    detail = client.get(ep.ORDER_DETAILS, id=rows[0]["id"]) or {}
+    order = detail.get("order") or {}
+    out["OrderDetails.order"] = {k: v for k, v in order.items() if k != "subs"}
+    subs = order.get("subs") or []
+    out["OrderDetails.sub"] = subs[0] if subs else None
+    if subs:
+        pid = subs[0]["productId"]
+        out["OrderLockPaged(product)"] = client.paged(
+            ep.ORDER_LOCK_PAGED, {**base, "productId": pid}, sort="createTime", order="desc", max_pages=1, page_size=3
+        )
+        sub_filter = client.default_filter(ep.ORDER_EXPECTED_SUB_SELECT_VIEW, orderId=order.get("id"), productId=pid)
+        out["OrderExpectedSubSelectView.filter"] = sub_filter
+        out["OrderExpectedSubPaged"] = client.paged(
+            ep.ORDER_EXPECTED_SUB_PAGED, {**sub_filter, "corpId": sub_filter.get("corpId") or corp_id,
+                                          "orderId": order.get("id"), "productId": pid},
+            sort="systemNumber", max_pages=1, page_size=5,
+        )
+        inc_filter = client.default_filter(ep.STOCK_EXPECTED_SELECT_VIEW, productId=pid)
+        out["StockExpectedSelectView.filter"] = inc_filter
+        for kind in (ep.EXPECTED_IN_TRANSIT, ep.EXPECTED_OVERDUE):
+            out[f"StockExpectedPaged({kind})"] = client.paged(
+                ep.STOCK_EXPECTED_PAGED, {**inc_filter, "corpId": inc_filter.get("corpId") or corp_id,
+                                          "productId": pid, "expectedType": kind},
+                sort="deliveryDate", max_pages=1, page_size=5,
+            )
+    out["requests"] = client.requests
+    return out

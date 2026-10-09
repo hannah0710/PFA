@@ -1,0 +1,48 @@
+#!/bin/sh
+# The platform's entry point.
+#
+#   ./pfa web            build the frontend if needed, serve site + API on :8770
+#   ./pfa dev            frontend dev server (:5173, hot reload) + API with reload
+#   ./pfa fulfillment …  the fulfillment tool's commands (fetch, replay, report, export, probe)
+#
+# PYTHONPATH instead of an editable install: on this machine uv writes its
+# editable .pth files with the macOS hidden flag and Python skips hidden .pth
+# files (same as ../restock-advisor/restock). Node lives in ~/.local/node.
+set -e
+DIR=$(cd "$(dirname "$0")" && pwd)
+PY="$DIR/backend/.venv/bin/python"
+export PYTHONPATH="$DIR/backend/src${PYTHONPATH:+:$PYTHONPATH}"
+export PATH="$HOME/.local/node/bin:$PATH"
+
+build_frontend() {
+  cd "$DIR/frontend"
+  [ -d node_modules ] || npm install --no-audit --no-fund
+  npm run build
+  cd "$DIR"
+}
+
+case "$1" in
+  web)
+    shift
+    # Rebuild when any frontend source is newer than the last build.
+    if [ ! -f "$DIR/frontend/build/index.html" ] || \
+       [ -n "$(find "$DIR/frontend/src" "$DIR/frontend/static" -newer "$DIR/frontend/build/index.html" -type f 2>/dev/null | head -1)" ]; then
+      build_frontend
+    fi
+    exec "$PY" -m pfa_tools.cli web "$@"
+    ;;
+  dev)
+    cd "$DIR/frontend"
+    [ -d node_modules ] || npm install --no-audit --no-fund
+    "$PY" -m pfa_tools.cli web --no-open --reload &
+    API=$!
+    trap 'kill $API 2>/dev/null' EXIT INT TERM
+    npm run dev -- --open
+    ;;
+  build)
+    build_frontend
+    ;;
+  *)
+    exec "$PY" -m pfa_tools.cli "$@"
+    ;;
+esac

@@ -1,0 +1,19 @@
+"""Fixed biz.pfa.com ids the tools need (companies, warehouses, customers)."""
+
+CORP_MT = "2345d5ab-e63f-40e0-bf07-a5c44222754d"  # MY TRADING INC
+CORP_MS = "06e4ce82-933e-490b-bd60-8598f8f27cd0"  # MY SALES LLC
+CORP_NY = "81d27679-7c48-4bef-8166-65f09f1ca0f5"
+
+WAREHOUSE_VERNON = "e3632a02-9005-47e8-bced-6226d2b55905"  # Vernon 2640, MT's only warehouse
+
+#: Warehouses a tool can be pointed at: name → (warehouse id, owning corp id).
+#: Only Vernon has been checked end to end; NJ warehouses are shared by
+#: several companies and need confirming before they're added.
+WAREHOUSES = {
+    "Vernon 2640": (WAREHOUSE_VERNON, CORP_MT),
+}
+
+#: Customers known by id, so exclusions don't depend on how a name is typed.
+CUSTOMER_IDS = {
+    "dc temu": "889ce4bd-f3d9-4aa1-98e0-9db5fe7518bb",
+}
