@@ -1,0 +1,224 @@
+"""One pull + settings + the arrived list → everything the pages and exports show.
+
+The result is plain JSON-able dicts, the API's response as is.
+"""
+
+from datetime import date
+from typing import Optional
+
+from pfa_tools.tools.fulfillment import arrived as arrived_mod
+from pfa_tools.tools.fulfillment import classify as classify_mod
+from pfa_tools.tools.fulfillment import containers as containers_mod
+from pfa_tools.tools.fulfillment import pickup as pickup_mod
+from pfa_tools.tools.fulfillment import scope
+from pfa_tools.tools.fulfillment.classify import A, B, C
+from pfa_tools.tools.fulfillment.containers import PARTIAL, READY, WAITING
+from pfa_tools.tools.fulfillment.models import Order, Snapshot
+from pfa_tools.tools.fulfillment.settings import Settings
+
+STATE_ZH = {
+    containers_mod.LINE_COVERED: "已到柜可满足",
+    containers_mod.LINE_NOT_ARRIVED: "柜子未到",
+    containers_mod.LINE_SHORT_LOCKED: "锁定数量不足",
+    containers_mod.LINE_NO_LOCK: "没有锁在途",
+}
+STATUS_ZH = {READY: "已到柜，可整单履约", PARTIAL: "部分已到，仍在等其他柜", WAITING: "所需柜子都未到"}
+
+
+def _d(value: Optional[date]) -> Optional[str]:
+    return value.isoformat() if value else None
+
+
+def _order(o: Order, as_of: date, settings: Settings, tier: str = "") -> dict:
+    return {
+        "number": o.number, "agent_no": o.agent_no, "id": o.id,
+        "ship_date": _d(o.ship_date), "cancel_date": _d(o.cancel_date),
+        "overdue_days": (as_of - o.ship_date).days if o.ship_date and o.ship_date < as_of else 0,
+        "past_cancel": bool(o.cancel_date and o.cancel_date < as_of),
+        "customer": o.customer, "big_customer": scope.is_big_customer(o.customer, settings),
+        "rep": o.rep, "corp": o.external_corp or o.corp, "po_number": o.po_number,
+        "pieces": o.quantity, "pallets": o.pallets, "amount": o.amount,
+        "arrival_status": o.arrival_status, "note": o.note, "tier": tier,
+        "line": pickup_mod.order_line(o, as_of),
+    }
+
+
+def compute(
+    snapshot: Snapshot,
+    settings: Settings,
+    arrived_text: str = "",
+    window_days: Optional[int] = None,
+    previous: Optional[Snapshot] = None,
+) -> dict:
+    as_of = snapshot.as_of
+    window = window_days or settings.window_days
+    orders, excluded = scope.in_scope(snapshot.orders, as_of, settings, window)
+    by_no = {o.number: o for o in orders}
+    names = {l.item: l.name for o in snapshot.orders for l in o.lines}
+
+    classified = classify_mod.classify(orders)
+    arrived = arrived_mod.parse(arrived_text, as_of.year)
+    stale_before = date.fromordinal(as_of.toordinal() - settings.stale_eta_days)
+    matched = containers_mod.match(
+        orders, classified, snapshot.container_locks, snapshot.incoming, arrived, as_of, stale_before,
+        settings.eta_grace_days,
+    )
+    rows = pickup_mod.plan(orders, matched, settings, as_of)
+
+    # --- view 1: can ship from stock now (A, and B once locked) ---------------
+    ready_now = []
+    for o in orders:
+        tier = classified.tier[o.number]
+        if tier not in (A, B):
+            continue
+        item = _order(o, as_of, settings, tier)
+        item["needs_lock"] = tier == B
+        # B: the lines to lock from unlocked stock first.
+        item["to_lock"] = [
+            {"item": s.item, "name": names.get(s.item, ""), "quantity": s.quantity,
+             "lock_on_hand": s.lock_on_hand, "from_free": s.from_free}
+            for (n, _), s in classified.lines.items() if n == o.number and s.from_free > 0
+        ]
+        ready_now.append(item)
+    ready_now.sort(key=lambda x: (
+        0 if x["overdue_days"] else 1, x["ship_date"] or "9999",
+        0 if x["big_customer"] else 1, x["cancel_date"] or "9999", -x["amount"],
+    ))
+
+    # --- view 2: pickup order ------------------------------------------------
+    contents = _contents(snapshot, matched, names, classified)
+    pickup = []
+    for r in rows:
+        pickup.append({
+            "seq": r.seq, "kind": r.kind, "key": r.key, "container": r.container,
+            "loading_order": r.loading_order, "eta": _d(r.eta), "eta_passed": r.eta_passed,
+            "arrived_on": _d(r.arrived_on), "orders": len(r.orders), "overdue": r.overdue,
+            "customers": [{"name": c.name, "orders": c.orders, "earliest_ship": _d(c.earliest_ship)} for c in r.customers],
+            "earliest_ship": _d(r.earliest_ship), "earliest_big_cancel": _d(r.earliest_big_cancel),
+            "new_ready": r.new_ready, "new_ready_count": len(r.new_ready), "cumulative": r.cumulative,
+            "past_cancel": r.past_cancel,
+            "order_lines": [pickup_mod.order_line(by_no[n], as_of) for n in r.orders],
+            "waiting_orders": r.waiting_orders,
+            "contents": contents.get(r.key, []),
+        })
+
+    # --- view 3: C orders, gaps and anomalies --------------------------------
+    c_orders = []
+    for o in orders:
+        if classified.tier[o.number] != C:
+            continue
+        item = _order(o, as_of, settings, C)
+        item["status"] = matched.status.get(o.number, WAITING)
+        item["status_zh"] = STATUS_ZH[item["status"]]
+        item["lines"] = []
+        for lm in matched.lines_of(o.number):
+            item["lines"].append({
+                "item": lm.item, "name": names.get(lm.item, ""), "remaining": lm.remaining,
+                "locked": lm.locked, "state": lm.state, "state_zh": STATE_ZH[lm.state],
+                "containers": [matched.containers[k].label() for k in lm.containers],
+                "arrived": [matched.containers[k].label() for k in lm.arrived],
+                "stale": [matched.containers[k].label() for k in lm.stale],
+                "alternatives": [
+                    {"container": a.container, "unlocked": a.unlocked, "eta": _d(a.eta)}
+                    for a in containers_mod.alternatives(lm, matched, snapshot.incoming)
+                ] if lm.state != containers_mod.LINE_COVERED else [],
+            })
+        c_orders.append(item)
+    c_orders.sort(key=lambda x: (
+        {READY: 0, PARTIAL: 1, WAITING: 2}[x["status"]], x["ship_date"] or "9999", x["number"],
+    ))
+
+    stale_locks = []
+    for lock in snapshot.container_locks:
+        if lock.order_number in by_no and lock.eta and lock.eta < stale_before:
+            stale_locks.append({
+                "order": lock.order_number, "item": lock.item, "quantity": lock.quantity,
+                "eta": _d(lock.eta), "container": lock.container, "loading_order": lock.loading_order,
+                "shipment": lock.shipment, "status": lock.status,
+            })
+
+    tiers = list(classified.tier.values())
+    statuses = list(matched.status.values())
+    return {
+        "run": {
+            "warehouse": snapshot.warehouse, "pulled_at": snapshot.pulled_at.isoformat(),
+            "as_of": _d(as_of), "source": snapshot.source, "horizon_days": snapshot.horizon_days,
+            "requests": snapshot.requests, "warnings": snapshot.warnings,
+        },
+        "window_days": window,
+        "sort": settings.pickup_sort,
+        "arrived": {
+            "mode": matched.mode, "entries": len(arrived.entries),
+            "errors": [{"line": n, "text": t} for n, t in arrived.errors],
+            "unmatched": [e.text for e in matched.unmatched_entries],
+            "count": sum(1 for c in matched.containers.values() if c.arrived),
+            "grace_days": settings.eta_grace_days,
+        },
+        "summary": {
+            "orders": len(orders), "excluded": excluded,
+            "A": tiers.count(A), "B": tiers.count(B), "C": tiers.count(C),
+            "ready": statuses.count(READY), "partial": statuses.count(PARTIAL), "waiting": statuses.count(WAITING),
+            "overdue_now": sum(1 for x in ready_now if x["overdue_days"]),
+            "containers": sum(1 for r in rows if r.kind == pickup_mod.KIND_PICK),
+            "past_cancel": sorted({n for r in rows for n in r.past_cancel}),
+            "stale_locks": len(stale_locks),
+        },
+        "ready_now": ready_now,
+        "pickup": pickup,
+        "c_orders": c_orders,
+        "anomalies": {
+            "stale_locks": stale_locks,
+            "status_mismatch": [
+                {"order": n, "header": h, "tier": t} for n, h, t in classified.status_mismatch
+            ],
+        },
+        "diff": _diff(snapshot, previous, as_of, settings),
+    }
+
+
+def _contents(snapshot: Snapshot, matched, names: dict, classified) -> dict[str, list[dict]]:
+    """Per arrived container: each product on it, how much is locked, how much
+    isn't, and how much is locked to this run's C orders."""
+    out: dict[str, dict[str, dict]] = {}
+    seen: set = set()
+    for row in snapshot.incoming:
+        key = containers_mod.container_key(row.container, row.loading_order)
+        if key not in matched.containers or not matched.containers[key].arrived:
+            continue
+        ident = (key, row.product_id, row.shipment)
+        if ident in seen:  # rows repeat per shipment — count each once
+            continue
+        seen.add(ident)
+        entry = out.setdefault(key, {}).setdefault(row.product_id, {
+            "item": row.item, "name": names.get(row.item, ""), "quantity": 0.0,
+            "locked": 0.0, "unlocked": 0.0, "to_c_orders": 0.0,
+        })
+        entry["quantity"] += row.quantity
+        entry["locked"] += row.quantity_locked
+        entry["unlocked"] += row.unlocked
+    in_scope = set(classified.tier)
+    for lock in snapshot.container_locks:
+        key = containers_mod.container_key(lock.container, lock.loading_order)
+        if key not in matched.containers or lock.order_number not in in_scope:
+            continue
+        entry = out.setdefault(key, {}).setdefault(lock.product_id or lock.item, {
+            "item": lock.item, "name": names.get(lock.item, ""), "quantity": None,
+            "locked": None, "unlocked": None, "to_c_orders": 0.0,
+        })
+        entry["to_c_orders"] += lock.quantity
+    return {k: sorted(v.values(), key=lambda e: e["item"]) for k, v in out.items()}
+
+
+def _diff(current: Snapshot, previous: Optional[Snapshot], as_of: date, settings: Settings) -> dict:
+    """Orders in the last pull's window that are no longer confirmed now —
+    shipped, cancelled, deleted or put back. Worth a look before acting on
+    an older list."""
+    if previous is None:
+        return {"previous": None, "gone": [], "new": 0}
+    now = set(current.confirmed_numbers) or {o.number for o in current.orders}
+    before = {o.number: o for o in previous.orders}
+    gone = [
+        _order(o, as_of, settings) for n, o in sorted(before.items()) if n not in now
+    ]
+    new = len({o.number for o in current.orders} - set(before))
+    return {"previous": previous.pulled_at.isoformat(), "gone": gone, "new": new}
