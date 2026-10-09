@@ -26,9 +26,11 @@ the retail SKU as written, then retail SKUs starting with it (`89156` →
 products is flagged rather than guessed. Every external line is P0; ‼️ only
 adds "紧急" to the reason.
 Quantities are pieces; for a bundle, singles — the same unit the system sizes
-bundles in.
+bundles in. A quantity that isn't whole cases is rounded down to whole cases
+(the original is kept in the note).
 """
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
@@ -64,9 +66,18 @@ _OPERATIONS = [
     ("期货", LOCK_STOCK, "expected"),
 ]
 
+#: "(期货)" / "（现货）" after a quantity — either bracket width, even mixed.
+_POOL_NOTE = r"(?:[（(]\s*(期货|现货)\s*[)）])?"
+
 _ITEM = re.compile(
-    r"^\s*([A-Za-z]*\d[\w-]*)\s+([\d,]+(?:\.\d+)?)\s*(?:PCS?|件)?\s*(‼️|‼|!!)?\s*$", re.I
+    r"^\s*([A-Za-z]*\d[\w-]*)\s+([\d,]+(?:\.\d+)?)\s*(?:PCS?|件)?\s*"
+    + _POOL_NOTE + r"\s*(‼️|‼|!!)?\s*" + _POOL_NOTE + r"\s*$",
+    re.I,
 )
+
+#: What a line's (期货) / (现货) means under each operation's header.
+_RELEASE_POOL = {"期货": "locked-expected", "现货": "locked-local"}
+_LOCK_POOL = {"期货": "expected", "现货": "on-hand"}
 
 #: Kind used to compare a boss line with a system decision.
 KIND_RELEASE = "release"
@@ -95,10 +106,19 @@ class BossLine:
     base: str
     quantity: float
     urgent: bool
+    #: "期货" / "现货" written after the quantity, if any.
+    pool_note: Optional[str] = None
 
     @property
     def kind(self) -> str:
         return _kind(self.action, self.pool)
+
+    @property
+    def operation_zh(self) -> str:
+        label = OPERATION_ZH[self.kind]
+        if self.action == RELEASE_LOCK and self.pool_note:
+            label += f"（{self.pool_note}）"
+        return label
 
 
 @dataclass
@@ -136,6 +156,11 @@ def parse(text: str) -> Parsed:
                 out.errors.append((no, raw, why))
                 continue
             warehouse, region, action, pool = header
+            note = item.group(3) or item.group(5)
+            if note and action == RELEASE_LOCK:
+                pool = _RELEASE_POOL[note]  # release expected / on-hand locks
+            elif note and action == LOCK_STOCK:
+                pool = _LOCK_POOL[note]  # the line's own pool wins over the header's
             out.lines.append(
                 BossLine(
                     line_no=no,
@@ -146,7 +171,8 @@ def parse(text: str) -> Parsed:
                     pool=pool,
                     base=item.group(1).upper(),
                     quantity=float(item.group(2).replace(",", "")),
-                    urgent=bool(item.group(3)),
+                    urgent=bool(item.group(4)),
+                    pool_note=note,
                 )
             )
             continue
@@ -201,9 +227,17 @@ def match(code: str, products: Sequence[ProductRow]) -> tuple[list[ProductRow], 
 def _reason(line: BossLine, replaced: Sequence[Decision]) -> str:
     """"外部 adhoc 需求（紧急 ‼️）；外部需求统一 P0（系统 P2）"."""
     reason = "外部 adhoc 需求" + ("（紧急 ‼️）" if line.urgent else "")
+    if line.action == RELEASE_LOCK and line.pool_note:
+        reason += f"；释放{line.pool_note}锁定"
     system_tiers = sorted({d.priority or "P2" for d in replaced} - {"P0"})
     was = f"（系统 {'/'.join(system_tiers)}）" if system_tiers else ""
     return f"{reason}；外部需求统一 P0{was}"
+
+
+def master_lookup(code: str, master: Optional[Sequence[dict]]) -> Optional[dict]:
+    """The product-master row whose number is this code, if any."""
+    code = code.strip().upper()
+    return next((m for m in master or [] if str(m.get("number") or "").strip().upper() == code), None)
 
 
 def _boss_decision(
@@ -211,23 +245,45 @@ def _boss_decision(
     products: Sequence[ProductRow],
     replaced: Sequence[Decision],
     conflicted: Sequence[Decision],
+    master: Optional[Sequence[dict]] = None,
 ) -> Decision:
     matches, problem = match(line.base, products)
     lead = matches[0] if matches else None
     case = lead.case_pack if lead and lead.case_pack > 0 else None
-    cases = line.quantity / case if case else None
     notes = []
     if problem:
         notes.append(problem)
     elif not matches:
-        notes.append("报表中无此商品")
+        # Not on the restock report (no e-commerce row) — the product master
+        # still knows the case pack.
+        row = master_lookup(line.base, master)
+        rate = float((row or {}).get("saleCaseRate") or 0)
+        if rate > 0:
+            case = rate
+            notes.append(f"补货报表里没有这个商品，箱规按商品主数据（{rate:,.0f} 件/箱）")
+        elif row is not None:
+            notes.append("补货报表里没有这个商品，商品主数据里也没有箱规")
+        else:
+            notes.append("报表中无此商品")
+    quantity = line.quantity
+    cases = line.quantity / case if case else None
     if cases is not None and abs(cases - round(cases)) > 1e-9:
-        notes.append(f"非整箱（箱规 {case:,.0f}）")
+        # Not a whole number of cases: round down to whole cases.
+        whole = math.floor(cases + 1e-9)
+        quantity = whole * case
+        if whole:
+            notes.append(
+                f"非整箱：{line.quantity:,.0f} 件 ÷ 箱规 {case:,.0f} = {cases:,.2f} 箱，"
+                f"按 {whole} 箱 = {quantity:,.0f} 件"
+            )
+        else:
+            notes.append(f"不足一箱：{line.quantity:,.0f} 件，箱规 {case:,.0f}，向下取整为 0")
+        cases = whole
     if conflicted:
         notes.append("与系统建议相反：" + "、".join(sorted({OPERATION_ZH[_kind(d.action, _pool(d))] for d in conflicted})))
     system_qty = sum(d.quantity or 0 for d in replaced) if replaced else None
-    if replaced and system_qty != line.quantity:
-        notes.append(f"系统建议 {system_qty:,.0f} 件 → 外部需求 {line.quantity:,.0f} 件")
+    if replaced and system_qty != quantity:
+        notes.append(f"系统建议 {system_qty:,.0f} 件 → 外部需求 {quantity:,.0f} 件")
 
     if len(matches) > 1:
         sku = f"{line.base}（{len(matches)} 口味）"
@@ -244,7 +300,7 @@ def _boss_decision(
         sku=sku,
         product_id=lead.product_id if lead else f"boss:{line.base}",
         action=line.action,
-        quantity=line.quantity,
+        quantity=quantity,
         quantity_cases=int(round(cases)) if cases is not None else None,
         from_warehouse=line.warehouse,
         to_warehouse=to,
@@ -264,6 +320,7 @@ def merge(
     parsed: Parsed,
     products: Sequence[ProductRow],
     ranks: Optional[dict[str, int]] = None,
+    master: Optional[Sequence[dict]] = None,
 ) -> list[Decision]:
     """System decisions with the boss's lines laid over them."""
     keep = list(decisions)
@@ -279,7 +336,7 @@ def merge(
         conflicted = [d for d in same_place if _decision_key(d)[2] in opposite]
         gone = {id(d) for d in replaced + conflicted}
         keep = [d for d in keep if id(d) not in gone]
-        decision = _boss_decision(line, products, replaced, conflicted)
+        decision = _boss_decision(line, products, replaced, conflicted, master)
         if ranks and decision.sales_rank is None:
             decision.sales_rank = ranks.get(decision.product_id)
         out.append(decision)

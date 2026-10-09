@@ -81,6 +81,7 @@ export interface Actions {
 	boss_text: string;
 	boss_lines: number;
 	pending: Pending;
+	release_orders: { pulled: boolean; pulled_at?: string; codes?: number; orders?: number };
 }
 
 export interface BossPreview {
@@ -168,6 +169,14 @@ export const restockApi = {
 	history: () => request<{ day: string; snapshot: boolean; boss: boolean }[]>('GET', `${BASE}/history`),
 	fetch: () => request<Job>('POST', `${BASE}/fetch`),
 	fetchPending: (d: string) => request<Job>('POST', `${BASE}/pending/fetch`, { d }),
+	fetchReleaseOrders: (d: string) => request<Job>('POST', `${BASE}/release-orders/fetch`, { d }),
 	job: (id: string) => request<Job>('GET', `${BASE}/jobs/${id}`),
-	exportUrl: (d: string) => `${BASE}/export${query({ d })}`
+	exportUrl: (d: string) => `${BASE}/export${query({ d })}`,
+	/** Just the list 操作清单 shows under these filters. */
+	exportListUrl: (d: string, f: { wh: string[]; tab: string[]; all: boolean; onlyBoss: boolean }) => {
+		const sp = new URLSearchParams({ d, scope: 'filtered', all: f.all ? '1' : '0', only_boss: f.onlyBoss ? '1' : '0' });
+		for (const w of f.wh) sp.append('wh', w);
+		for (const t of f.tab) sp.append('tab', t);
+		return `${BASE}/export?${sp}`;
+	}
 };

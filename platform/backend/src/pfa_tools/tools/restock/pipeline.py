@@ -358,6 +358,11 @@ class RunResult:
     notes: list[str] = field(default_factory=list)
     #: What the Wait Auditing online orders took off (pending.apply).
     pending: Optional["pending.Applied"] = None
+    #: The system's decisions before that deduction — the web UI lays the
+    #: external requests over these, then deducts from the merged list.
+    before_pending: list[Decision] = field(default_factory=list)
+    #: product_id → wholesale product id (what order lines are keyed on).
+    wholesale_of: dict[str, str] = field(default_factory=dict)
 
     @property
     def priority_index(self):
@@ -494,6 +499,7 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
         decisions, members_of, lambda d: priority_for_decision(d, index)
     )
     # Suggestions already submitted as online orders still waiting approval.
+    before_pending = decisions
     applied = pending.apply(decisions, raw.pending, wholesale_of)
     decisions = applied.decisions
     if raw.pending is None:
@@ -534,6 +540,8 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
         codes=codes,
         notes=notes,
         pending=applied,
+        before_pending=before_pending,
+        wholesale_of=wholesale_of,
     )
 
 

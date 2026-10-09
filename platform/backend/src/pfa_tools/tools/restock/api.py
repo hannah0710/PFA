@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import ValidationError
 
 from pfa_tools.core import jobs
 from pfa_tools.integrations.pfa.auth import tokens
 from pfa_tools.integrations.pfa.client import PfaApiError
-from pfa_tools.tools.restock import boss, config, pending, pipeline, same_product
+from pfa_tools.tools.restock import boss, config, pending, pipeline, release_orders, same_product
 from pfa_tools.tools.restock import settings as settings_mod
 from pfa_tools.tools.restock.products import display_code
 from pfa_tools.tools.restock.report.html import _attention_views
@@ -87,6 +87,8 @@ class View:
     boss_text: str
     boss_parsed: boss.Parsed
     settings_source: str  # "当时的参数快照" or "当前参数"
+    #: What the Wait Auditing online orders took off — system and external.
+    pending: Optional["pending.Applied"] = None
 
 
 _cache: dict[tuple, View] = {}
@@ -139,16 +141,52 @@ def view(day: str) -> View:
     raw_dir = out_dir() / day / "raw"
     s, source = day_settings(day)
     text = boss_path(day).read_text(encoding="utf-8") if boss_path(day).exists() else ""
-    key = (day, s.model_dump_json(), (raw_dir / "rows.json").stat().st_mtime, text)
+    mtimes = tuple(
+        (raw_dir / f).stat().st_mtime if (raw_dir / f).exists() else 0
+        for f in ("rows.json", pending.FILE, release_orders.FILE, "products.json")
+    )
+    key = (day, s.model_dump_json(), mtimes, text)
     with _cache_lock:
         if key not in _cache:
             result = pipeline.compute(pipeline.load(raw_dir), s)
             parsed = boss.parse(text)
             ranks = {p.product_id: i for i, p in enumerate(result.ranked, start=1)}
-            merged = boss.merge(result.decisions, parsed, result.ranked, ranks)
+            # External requests over the system's suggestions, then whatever
+            # is already ordered and waiting approval comes off both.
+            merged = boss.merge(result.before_pending, parsed, result.ranked, ranks, master=result.raw.master)
+            wholesale_of = dict(result.wholesale_of)
+            for m in result.raw.master or []:
+                wholesale_of[f"boss:{str(m.get('number') or '').strip().upper()}"] = m.get("id") or ""
+            applied = pending.apply(merged, result.raw.pending, wholesale_of)
+            applied.pulled_at = (result.raw.pending or {}).get("pulled_at")
+            final = _with_release_orders(applied.decisions, raw_dir, result, wholesale_of)
             _cache.clear()
-            _cache[key] = View(day, result, merged, text, parsed, source)
+            _cache[key] = View(day, result, final, text, parsed, source, applied)
         return _cache[key]
+
+
+def _with_release_orders(decisions: list, raw_dir: Path, result, wholesale_of: dict) -> list:
+    """Each release with the lock stock orders it comes out of, in its note."""
+    raw = release_orders.load(raw_dir)
+    if raw is None:
+        return decisions
+    plans = release_orders.allocate(
+        decisions, raw, wholesale_of, lambda d: display_code(d.sku, result.codes)
+    )
+    out = []
+    for d in decisions:
+        plan = plans.get(id(d))
+        if plan is None:
+            out.append(d)
+            continue
+        text = release_orders.describe(plan)
+        out.append(d.model_copy(update={"note": "；".join(x for x in (d.note, text) if x)}))
+    return out
+
+
+def release_codes(v: View) -> list[str]:
+    """The 货号 of every release on the day's list."""
+    return sorted({display_code(d.sku, v.result.codes) for d in v.decisions if d.action == "RELEASE_LOCK"})
 
 
 def _num(value) -> str:
@@ -159,6 +197,12 @@ def _num(value) -> str:
 
 def decision_rows(v: View) -> list[dict]:
     products = {p.product_id: p for p in v.result.ranked}
+    # Codes an external request added that the report doesn't carry: the
+    # product master still has a name for them.
+    master_names = {
+        str(m.get("number") or "").strip().upper(): m.get("name") or ""
+        for m in v.result.raw.master or []
+    }
     index = v.result.priority_index
     rows = []
     for d in v.decisions:
@@ -168,7 +212,7 @@ def decision_rows(v: View) -> list[dict]:
             "code": display_code(d.sku, v.result.codes),
             "sku": d.sku,
             "product_id": d.product_id,
-            "name": p.name if p else "",
+            "name": p.name if p else master_names.get(d.product_id.removeprefix("boss:"), ""),
             "thumb": thumbnail_url(p.image_path) if p else None,
             "status": status_zh(p) if p else "",
             "basis": basis_zh(p) if p else "",
@@ -262,11 +306,22 @@ def actions(d: Optional[str] = None) -> dict:
         "boss_text": v.boss_text,
         "boss_lines": len(v.boss_parsed.lines),
         "pending": _pending_summary(v),
+        "release_orders": _release_summary(day),
+    }
+
+
+def _release_summary(day: str) -> dict:
+    raw = release_orders.load(out_dir() / day / "raw")
+    if raw is None:
+        return {"pulled": False}
+    return {
+        "pulled": True, "pulled_at": raw.get("pulled_at"),
+        "codes": len(raw.get("codes") or {}), "orders": len(raw.get("orders") or {}),
     }
 
 
 def _pending_summary(v: View) -> dict:
-    a = v.result.pending
+    a = v.pending
     if a is None or v.result.raw.pending is None:
         return {"pulled": False}
     return {
@@ -290,13 +345,13 @@ def boss_preview(body: dict = Body(...)) -> dict:
     text = str(body.get("text") or "")
     v = view(day)
     parsed = boss.parse(text)
-    merged = boss.merge(v.result.decisions, parsed, v.result.ranked)
+    merged = boss.merge(v.result.decisions, parsed, v.result.ranked, master=v.result.raw.master)
     external = [x for x in merged if x.source != boss.SOURCE_SYSTEM]
     lines = []
     for line, dec in zip(parsed.lines, external):
         lines.append({
             "line_no": line.line_no, "text": line.text, "warehouse": line.warehouse,
-            "operation": boss.OPERATION_ZH[line.kind], "code": display_code(dec.sku, v.result.codes),
+            "operation": line.operation_zh, "code": display_code(dec.sku, v.result.codes),
             "quantity": line.quantity, "cases": dec.quantity_cases, "urgent": line.urgent,
             "note": dec.note, "source": dec.source,
         })
@@ -444,23 +499,76 @@ def history() -> list[dict]:
     ]
 
 
+def filtered(v: View, wh: list[str], tab: list[str], all_: bool, only_boss: bool) -> list:
+    """The decisions 操作清单 shows under these filters (same rules as the page)."""
+    index = v.result.priority_index
+    out = []
+    for d in v.decisions:
+        tier = d.priority or priority_for_decision(d, index)
+        if wh and (d.from_warehouse or "") not in wh:
+            continue
+        if tab and ACTION_TAB.get(d.action, "transfer") not in tab:
+            continue
+        if only_boss and d.source == boss.SOURCE_SYSTEM:
+            continue
+        if not all_ and tier not in (P0, P1):
+            continue
+        out.append(d)
+    return out
+
+
 @router.get("/export")
-def export(d: Optional[str] = None) -> Response:
+def export(
+    d: Optional[str] = None,
+    scope: str = Query("all", pattern="^(all|filtered)$"),
+    wh: list[str] = Query(default=[]),
+    tab: list[str] = Query(default=[]),
+    all: int = 0,
+    only_boss: int = 0,
+) -> Response:
+    """The whole workbook, or (scope=filtered) just the list 操作清单 is
+    showing: its Actions sheet, the filters used, and Run Info."""
+    from openpyxl import load_workbook
+
     from pfa_tools.tools.restock.report.workbook import write_workbook
 
     day = pick_day(d)
     v = view(day)
     r = v.result
+    decisions = v.decisions
+    if scope == "filtered":
+        decisions = filtered(v, wh, tab, bool(all), bool(only_boss))
     with tempfile.TemporaryDirectory() as tmp:
         path = write_workbook(
-            Path(tmp) / "decisions.xlsx", r.ranked, r.warehouses, v.decisions,
+            Path(tmp) / "decisions.xlsx", r.ranked, r.warehouses, decisions,
             r.manifest(), r.priorities, r.listing, r.hints, codes=r.codes,
         )
+        if scope == "filtered":
+            book = load_workbook(path)
+            for name in list(book.sheetnames):
+                if name not in ("Actions", "Run Info"):
+                    del book[name]
+            info = book.create_sheet("筛选条件", 1)
+            wh_names = dict(WAREHOUSES)
+            tab_names = {k: label for k, label, _ in TABS}
+            for row in (
+                ("数据日期", day),
+                ("仓库", "、".join(wh_names.get(x, x) for x in wh) or "全部仓库"),
+                ("操作", "、".join(tab_names.get(x, x) for x in tab) or "全部操作"),
+                ("优先级", "全部" if all else "只看 P0 / P1"),
+                ("来源", "只看外部需求" if only_boss else "全部来源"),
+                ("条数", len(decisions)),
+            ):
+                info.append(list(row))
+            info.column_dimensions["A"].width = 12
+            info.column_dimensions["B"].width = 40
+            book.save(path)
         data = path.read_bytes()
+    name = f"restock-{day}-当前清单.xlsx" if scope == "filtered" else f"restock-{day}.xlsx"
     return Response(
         data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'restock-{day}.xlsx')}"},
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
     )
 
 
@@ -482,6 +590,11 @@ def _pull(job: jobs.Job) -> str:
     settings_mod.snapshot(s, out_dir() / today)
     with _cache_lock:
         _cache.clear()
+    # Then the lock stock orders behind today's releases — on the same login.
+    try:
+        _pull_release_orders(today, job)
+    except Exception as exc:  # the pull itself is saved; this can be redone from the page
+        job.message = f"释放订单没查到：{exc}"
     return today
 
 
@@ -493,7 +606,10 @@ def _pull_pending(day: str, job: jobs.Job) -> str:
     token = tokens.get()
     try:
         with RestockClient(token) as client:
-            pending.fetch(client, out_dir() / day / "raw", log=lambda m: job.progress(m))
+            raw_dir = out_dir() / day / "raw"
+            pending.fetch(client, raw_dir, log=lambda m: job.progress(m))
+            # Also the product master (case packs for codes the report lacks).
+            pipeline._fetch_products(client, raw_dir, log=lambda m: job.progress(m))
     except PfaApiError as exc:
         if exc.is_auth_error:
             tokens.forget()
@@ -502,6 +618,35 @@ def _pull_pending(day: str, job: jobs.Job) -> str:
     with _cache_lock:
         _cache.clear()
     return day
+
+
+def _pull_release_orders(day: str, job: jobs.Job) -> str:
+    """The lock stock orders behind every release on the day's list."""
+    from pfa_tools.tools.restock.client import RestockClient
+
+    codes = release_codes(view(day))
+    job.progress("登录（请在弹出的 Chrome 窗口里登录）")
+    token = tokens.get()
+    try:
+        with RestockClient(token) as client:
+            release_orders.fetch(client, out_dir() / day / "raw", codes, log=lambda m: job.progress(m))
+    except PfaApiError as exc:
+        if exc.is_auth_error:
+            tokens.forget()
+            raise RuntimeError("登录已失效，请重新点一次（会再弹出登录窗口）。") from exc
+        raise
+    with _cache_lock:
+        _cache.clear()
+    return day
+
+
+@router.post("/release-orders/fetch")
+def fetch_release_orders(body: dict = Body(...)) -> dict:
+    day = pick_day(body.get("d"))
+    running = jobs.running(TOOL)
+    if running:
+        return running.as_dict()
+    return jobs.start(TOOL, f"查找 {day} 的释放订单", lambda j: _pull_release_orders(day, j)).as_dict()
 
 
 @router.post("/pending/fetch")

@@ -8,9 +8,13 @@ next morning. Each such order line is taken off the matching suggestion:
 
 * matched on the wholesale product (OrderDetails lines carry the wholesale
   product id — the one a flavour family shares) and the order's warehouse;
-* by trade type: transfer / transfer-to-external-warehouse orders against
-  锁定库存转电商仓, lock-stock / booking orders against 锁货 (a lock-stock
-  order eats on-hand locks first, a booking order expected locks first);
+* by what the order does: one with a destination warehouse (Booking into
+  "Heller(E-commerce)" / "Vernon 2640(E-commerce)", Transfer, External WH)
+  is 锁定库存转电商仓; a LockStock order is 锁货, its line's isExpectedLock
+  saying whether expected or on-hand locks go first. Checked on 10-09: the
+  three Wait Auditing orders (two in MY SALES, one in MY TRADING) were exactly
+  that day's repeated transfer suggestions, and the report's own wait-audit
+  lock columns showed none of them;
 * what's left is rounded up to whole cases; a suggestion with nothing left
   is dropped. Every deduction, and every order line that matched nothing, is
   listed so a person can check it.
@@ -46,13 +50,20 @@ TRADE_TRANSFER_EXTERNAL_WH = 5
 REPLENISH_RETAIL = "REPLENISH_RETAIL"
 LOCK_STOCK = "LOCK_STOCK"
 
-#: Trade type → (action it stands for, lock pool to take from first).
-TRADE_ACTION = {
-    TRADE_TRANSFER: (REPLENISH_RETAIL, None),
-    TRADE_TRANSFER_EXTERNAL_WH: (REPLENISH_RETAIL, None),
-    TRADE_LOCK_STOCK: (LOCK_STOCK, "on-hand"),
-    TRADE_BOOKING: (LOCK_STOCK, "expected"),
-}
+#: Trade types that move stock to another warehouse.
+TRANSFER_TRADES = {TRADE_TRANSFER, TRADE_TRANSFER_EXTERNAL_WH}
+
+
+def order_action(order: dict) -> Optional[str]:
+    """The restock operation an online order carries out, or None."""
+    if order.get("transferToWarehouseId") or order.get("transferToWarehouseName"):
+        return REPLENISH_RETAIL  # e.g. Booking → "Vernon 2640(E-commerce)"
+    trade = order.get("tradeType")
+    if trade in TRANSFER_TRADES:
+        return REPLENISH_RETAIL
+    if trade == TRADE_LOCK_STOCK:
+        return LOCK_STOCK
+    return None
 
 #: Order warehouse name → the warehouse code decisions use.
 WAREHOUSE_CODE = {"Ethel": "NJ(Ethel)", "Heller": "NJ(Heller)", "Vernon 2640": "CA"}
@@ -66,10 +77,10 @@ FILE = "pending.json"
 def _wait_audit_status(model: dict) -> int:
     """The status value the page's own list calls Wait Auditing (10 if not found)."""
     for item in model.get("statuses") or []:
-        text = str(item.get("text") or item.get("name") or "").lower().replace(" ", "")
+        text = str(item.get("name") or item.get("text") or "").lower().replace(" ", "")
         if "waitaudit" in text or "待审核" in text:
             try:
-                return int(item.get("value"))
+                return int(item.get("key") if item.get("key") is not None else item.get("value"))
             except (TypeError, ValueError):
                 pass
     return STATUS_WAIT_AUDIT
@@ -159,6 +170,8 @@ class PendingLine:
     item: str
     quantity: float
     action: Optional[str] = None
+    #: For a lock: which pool its suggestion should give up first.
+    pool_first: Optional[str] = None
     deducted: float = 0.0
     matched: list[str] = field(default_factory=list)  # SKUs of the suggestions it came off
     why: str = ""  # when nothing was deducted
@@ -179,6 +192,7 @@ def lines_of(raw: dict) -> list[PendingLine]:
     for o in raw.get("orders") or []:
         warehouse = WAREHOUSE_CODE.get(str(o.get("warehouseName") or "").strip(), str(o.get("warehouseName") or ""))
         trade = o.get("tradeType")
+        action = order_action(o)
         for s in o.get("subs") or []:
             qty = s.get("quantityTotal")
             if qty is None:
@@ -190,7 +204,8 @@ def lines_of(raw: dict) -> list[PendingLine]:
                 product_id=str(s.get("productId") or ""),
                 item=str(s.get("number") or ""),
                 quantity=float(qty or 0),
-                action=(TRADE_ACTION.get(trade) or (None, None))[0],
+                action=action,
+                pool_first=("expected" if s.get("isExpectedLock") else "on-hand") if action == LOCK_STOCK else None,
             ))
     return out
 
@@ -207,7 +222,6 @@ def apply(
     if not raw:
         return Applied(decisions=list(decisions), lines=[])
     lines = lines_of(raw)
-    trade_of = {str(o.get("number") or ""): o.get("tradeType") for o in raw.get("orders") or []}
     remaining = {id(d): float(d.quantity or 0) for d in decisions}
     took: dict[int, list[str]] = {}
 
@@ -215,7 +229,6 @@ def apply(
         if line.action is None:
             line.why = f"订单类型「{line.trade}」不对应补货操作"
             continue
-        pool_first = (TRADE_ACTION.get(trade_of.get(line.order)) or (None, None))[1]
         candidates = [
             d for d in decisions
             if d.action == line.action
@@ -223,9 +236,8 @@ def apply(
             and wholesale_of.get(d.product_id) == line.product_id
             and remaining[id(d)] > 0
         ]
-        if line.action == LOCK_STOCK and pool_first:
-            first = "on-hand" if pool_first == "on-hand" else "expected"
-            candidates.sort(key=lambda d: 0 if _pool(d) == first else 1)
+        if line.pool_first:
+            candidates.sort(key=lambda d: 0 if _pool(d) == line.pool_first else 1)
         left = line.quantity
         for d in candidates:
             if left <= 0:
@@ -256,7 +268,7 @@ def apply(
             qty, cases_out = cases * case, cases
         else:
             qty, cases_out = left, d.quantity_cases
-        note = "已扣除待审核订单 " + "、".join(took[id(d)]) + f"（原建议 {d.quantity:,.0f} 件）"
+        note = "已扣除待审核订单 " + "、".join(took[id(d)]) + f"（原 {d.quantity:,.0f} 件）"
         out.append(d.model_copy(update={
             "quantity": qty, "quantity_cases": cases_out,
             "note": "；".join(x for x in (d.note, note) if x),

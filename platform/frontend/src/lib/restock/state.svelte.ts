@@ -41,6 +41,16 @@ export async function startFetch(): Promise<void> {
 	}
 }
 
+/** The lock stock orders behind the day's releases. */
+export async function startReleaseOrdersFetch(day: string): Promise<void> {
+	rs.error = '';
+	try {
+		watch(await restockApi.fetchReleaseOrders(day), true);
+	} catch (e) {
+		rs.error = e instanceof Error ? e.message : String(e);
+	}
+}
+
 /** Only the Wait Auditing online orders, for the day being looked at. */
 export async function startPendingFetch(day: string): Promise<void> {
 	rs.error = '';
