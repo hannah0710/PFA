@@ -30,6 +30,7 @@ bundles in. A quantity that isn't whole cases is rounded down to whole cases
 (the original is kept in the note).
 """
 
+import difflib
 import math
 import re
 from dataclasses import dataclass, field
@@ -48,8 +49,24 @@ SOURCE_BOSS_EDIT = "外部修改"
 _WAREHOUSES = [
     (re.compile(r"ethel", re.I), "NJ(Ethel)", "NJ"),
     (re.compile(r"heller", re.I), "NJ(Heller)", "NJ"),
-    (re.compile(r"洛杉矶|\bLA\b|\bCA\b", re.I), "CA", "CA"),
+    # "LA仓…" / "CA仓…": a letter can't touch it, a Chinese character can.
+    (re.compile(r"洛杉矶|vernon|(?<![A-Za-z])(?:LA|CA)(?![A-Za-z])", re.I), "CA", "CA"),
 ]
+
+#: Warehouse names as spelled right, for catching typos ("Helle", "Ethl").
+_NAMES = {"ethel": ("NJ(Ethel)", "NJ"), "heller": ("NJ(Heller)", "NJ"), "vernon": ("CA", "CA")}
+
+
+def _warehouse(line: str) -> Optional[tuple[str, str]]:
+    """(warehouse, region) a header names — exactly, or by a near spelling."""
+    exact = next(((w, r) for pat, w, r in _WAREHOUSES if pat.search(line)), None)
+    if exact:
+        return exact
+    for word in re.findall(r"[A-Za-z]{3,}", line):
+        close = difflib.get_close_matches(word.lower(), _NAMES, n=1, cutoff=0.75)
+        if close:
+            return _NAMES[close[0]]
+    return None
 
 #: Header operation text → (action, lock pool or None). Order matters: the
 #: longest phrase first, so "锁定库存转电商仓" isn't read as a lock.
@@ -176,7 +193,7 @@ def parse(text: str) -> Parsed:
                 )
             )
             continue
-        wh = next(((w, r) for pat, w, r in _WAREHOUSES if pat.search(line)), None)
+        wh = _warehouse(line)
         op = next(((a, p) for t, a, p in _OPERATIONS if t in line), None)
         if wh and op:
             header = (wh[0], wh[1], op[0], op[1])

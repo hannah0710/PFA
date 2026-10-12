@@ -222,3 +222,14 @@ def test_a_code_missing_from_the_report_takes_its_case_pack_from_the_master():
     assert found.quantity_cases == 25
     assert "箱规按商品主数据（24 件/箱）" in found.note
     assert missing.quantity_cases is None and "报表中无此商品" in missing.note
+
+
+def test_a_misspelt_warehouse_is_still_read():
+    """10-11: 「Helle仓期货」 dropped the r — and the 8 lines under it."""
+    parsed = boss.parse("Helle仓期货\nOL87121 1200PC\n\nEthl仓释放\n89156 240PC\n\nCA仓现货\n24052 240PC\n\nVernon转电商仓\n24052 24PC")
+    assert parsed.errors == []
+    assert [l.warehouse for l in parsed.lines] == ["NJ(Heller)", "NJ(Ethel)", "CA", "CA"]
+
+
+def test_an_unrelated_word_is_not_taken_for_a_warehouse():
+    assert boss.parse("Hello仓期货\n24052 240PC").errors  # too far from any warehouse name
