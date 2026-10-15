@@ -31,7 +31,7 @@ def test_meta_and_overview(client):
     assert client.get("/api/restock/meta").json()["days"] == [DAY]
     o = client.get("/api/restock/overview").json()
     assert o["day"] == DAY and o["products"] > 0
-    assert set(o["summary"]["tabs"]) == {"transfer", "lock", "release", "cross"}
+    assert set(o["summary"]["tabs"]) == {"transfer", "lock", "release", "cross", "return"}
 
 
 def test_actions_rows_carry_what_the_page_shows(client):
@@ -53,7 +53,7 @@ def test_empty_data_folder_is_a_404(tmp_path, monkeypatch):
 
 def test_trial_does_not_save(client, tmp_path):
     r = client.post("/api/restock/settings/trial", params={"d": DAY}, json=Settings(lock_cover_days=30).model_dump())
-    assert r.status_code == 200 and len(r.json()["rows"]) == 4
+    assert r.status_code == 200 and len(r.json()["rows"]) == 5
     assert settings_mod.load() == Settings()
 
 
