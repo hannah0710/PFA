@@ -48,6 +48,7 @@ TABS = [
     ("lock", "锁货", "LOCK_STOCK"),
     ("release", "锁定库存释放", "RELEASE_LOCK"),
     ("cross", "异地调拨", "CROSS_REGION_TRANSFER"),
+    ("return", "电商仓退回批发仓", "RETURN_TO_WHOLESALE"),
 ]
 ACTION_TAB = {action: key for key, _, action in TABS}
 

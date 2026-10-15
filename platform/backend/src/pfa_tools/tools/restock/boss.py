@@ -37,9 +37,14 @@ from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
 from pfa_tools.tools.restock.models import Decision, ProductRow
+from pfa_tools.tools.restock.rules.cross_region import ACTION as CROSS_REGION
 from pfa_tools.tools.restock.rules.lock_cover import ACTION as LOCK_STOCK
 from pfa_tools.tools.restock.rules.release import ACTION as RELEASE_LOCK
 from pfa_tools.tools.restock.rules.retail_cover import ACTION as REPLENISH_RETAIL
+
+#: E-commerce warehouse stock sent back to the wholesale warehouse. The rules
+#: never suggest it; it only comes from external requests.
+RETURN_TO_WHOLESALE = "RETURN_TO_WHOLESALE"
 
 SOURCE_SYSTEM = "系统"
 SOURCE_BOSS = "外部"
@@ -71,6 +76,10 @@ def _warehouse(line: str) -> Optional[tuple[str, str]]:
 #: Header operation text → (action, lock pool or None). Order matters: the
 #: longest phrase first, so "锁定库存转电商仓" isn't read as a lock.
 _OPERATIONS = [
+    # "Heller电商仓库存退回Heller批发仓", "电商仓退回批发仓", "退回批发": first,
+    # so it isn't read as a transfer *to* e-commerce.
+    ("退回", RETURN_TO_WHOLESALE, None),
+    ("退仓", RETURN_TO_WHOLESALE, None),
     ("锁定库存转电商仓", REPLENISH_RETAIL, None),
     ("锁定库存调拨电商仓", REPLENISH_RETAIL, None),
     ("调拨到电商", REPLENISH_RETAIL, None),
@@ -83,14 +92,34 @@ _OPERATIONS = [
     ("期货", LOCK_STOCK, "expected"),
 ]
 
-#: "(期货)" / "（现货）" after a quantity — either bracket width, even mixed.
-_POOL_NOTE = r"(?:[（(]\s*(期货|现货)\s*[)）])?"
-
 _ITEM = re.compile(
-    r"^\s*([A-Za-z]*\d[\w-]*)\s+([\d,]+(?:\.\d+)?)\s*(?:PCS?|件)?\s*"
-    + _POOL_NOTE + r"\s*(‼️|‼|!!)?\s*" + _POOL_NOTE + r"\s*$",
+    # The code: letters, digits and hyphens with at least one digit —
+    # 89156, 24051-12, OL87121, ST-30203, 60393-4-COLOR_MIXING — then the
+    # quantity, then anything else the line says (read by _tail).
+    r"^\s*((?=[A-Za-z\d-]*\d)[A-Za-z\d][A-Za-z\d_-]*)\s+([\d,]+(?:\.\d+)?)\s*(?:PCS?|件)?(?![A-Za-z\d])(.*)$",
     re.I,
 )
+_URGENT = re.compile(r"‼️|‼|!!")
+_BRACKETS = "（）()【】[]"
+
+
+def _tail(text: str) -> tuple[bool, Optional[str], str]:
+    """(urgent, pool note, remark) from what follows the quantity.
+
+    "‼️" marks it urgent; "(期货)" / "（现货）" (either bracket width, even
+    mixed) is the lock pool; anything else — "（释放后立即锁定客户订单）" — is a
+    remark kept with the line."""
+    urgent = bool(_URGENT.search(text))
+    rest = _URGENT.sub(" ", text)
+    pool = None
+    m = re.search(r"[（(【\[]\s*(期货|现货)\s*[)）】\]]", rest)
+    if m:
+        pool = m.group(1)
+        rest = rest[: m.start()] + " " + rest[m.end():]
+    remark = rest.strip().strip(_BRACKETS + " ，,;；:：").strip()
+    if remark in ("期货", "现货") and pool is None:
+        pool, remark = remark, ""
+    return urgent, pool, remark
 
 #: What a line's (期货) / (现货) means under each operation's header.
 _RELEASE_POOL = {"期货": "locked-expected", "现货": "locked-local"}
@@ -101,6 +130,8 @@ KIND_RELEASE = "release"
 KIND_LOCK_ON_HAND = "lock-on-hand"
 KIND_LOCK_EXPECTED = "lock-expected"
 KIND_TRANSFER = "transfer"
+KIND_CROSS = "cross"
+KIND_RETURN = "return"
 
 _ADDS = {KIND_LOCK_ON_HAND, KIND_LOCK_EXPECTED, KIND_TRANSFER}
 
@@ -109,7 +140,41 @@ OPERATION_ZH = {
     KIND_LOCK_ON_HAND: "现货锁定",
     KIND_LOCK_EXPECTED: "期货锁定",
     KIND_TRANSFER: "锁定库存转电商仓",
+    KIND_CROSS: "异地调拨",
+    KIND_RETURN: "电商仓退回批发仓",
 }
+
+#: Kinds that undo each other at one warehouse — the system's is then dropped.
+_OPPOSITE = {
+    KIND_RELEASE: _ADDS,
+    KIND_LOCK_ON_HAND: {KIND_RELEASE},
+    KIND_LOCK_EXPECTED: {KIND_RELEASE},
+    KIND_TRANSFER: {KIND_RELEASE, KIND_RETURN},
+    KIND_RETURN: {KIND_TRANSFER},
+    KIND_CROSS: set(),
+}
+
+#: Cross-region headers: 美西调美东 / 美东调美西, and the usual variants
+#: (洛杉矶调美东, CA调NJ, 西调东, 美西转美东, 美东调拨到美西 …). A header
+#: naming Ethel / Heller as the source uses that warehouse; plain 美东 stays
+#: the region (NJ) and matches the system's transfer from either.
+_WEST = r"(?:美西|洛杉矶|西|(?<![A-Za-z])(?:CA|LA)(?![A-Za-z]))"
+_EAST = r"(?:美东|东|(?<![A-Za-z])NJ(?![A-Za-z])|ethel|heller)"
+_VIA = r"\s*(?:仓)?\s*(?:调拨|调|转)\s*(?:到|往|去)?\s*"
+_WEST_TO_EAST = re.compile(_WEST + _VIA + _EAST, re.I)
+_EAST_TO_WEST = re.compile(_EAST + _VIA + _WEST, re.I)
+
+
+def _cross_header(line: str) -> Optional[tuple]:
+    """(warehouse, region, action, pool, to_region) for a cross-region header."""
+    if _WEST_TO_EAST.search(line):
+        return ("CA", "CA", CROSS_REGION, None, "NJ")
+    m = _EAST_TO_WEST.search(line)
+    if m:
+        named = m.group(0).lower()
+        warehouse = "NJ(Ethel)" if "ethel" in named else "NJ(Heller)" if "heller" in named else "NJ"
+        return (warehouse, "NJ", CROSS_REGION, None, "CA")
+    return None
 
 
 @dataclass
@@ -125,6 +190,10 @@ class BossLine:
     urgent: bool
     #: "期货" / "现货" written after the quantity, if any.
     pool_note: Optional[str] = None
+    #: Destination region of a cross-region transfer.
+    to_region: Optional[str] = None
+    #: Whatever else the line says after the quantity, kept as its note.
+    remark: str = ""
 
     @property
     def kind(self) -> str:
@@ -133,6 +202,8 @@ class BossLine:
     @property
     def operation_zh(self) -> str:
         label = OPERATION_ZH[self.kind]
+        if self.action == CROSS_REGION:
+            return "美西调美东" if self.to_region == "NJ" else "美东调美西"
         if self.action == RELEASE_LOCK and self.pool_note:
             label += f"（{self.pool_note}）"
         return label
@@ -150,6 +221,10 @@ def _kind(action: str, pool: Optional[str]) -> str:
         return KIND_RELEASE
     if action == REPLENISH_RETAIL:
         return KIND_TRANSFER
+    if action == CROSS_REGION:
+        return KIND_CROSS
+    if action == RETURN_TO_WHOLESALE:
+        return KIND_RETURN
     return KIND_LOCK_ON_HAND if pool == "on-hand" else KIND_LOCK_EXPECTED
 
 
@@ -172,8 +247,8 @@ def parse(text: str) -> Parsed:
                 why = "上面的标题行没识别出来" if header_failed else "前面没有「仓 + 操作」标题行"
                 out.errors.append((no, raw, why))
                 continue
-            warehouse, region, action, pool = header
-            note = item.group(3) or item.group(5)
+            warehouse, region, action, pool, to_region = header
+            urgent, note, remark = _tail(item.group(3) or "")
             if note and action == RELEASE_LOCK:
                 pool = _RELEASE_POOL[note]  # release expected / on-hand locks
             elif note and action == LOCK_STOCK:
@@ -188,23 +263,35 @@ def parse(text: str) -> Parsed:
                     pool=pool,
                     base=item.group(1).upper(),
                     quantity=float(item.group(2).replace(",", "")),
-                    urgent=bool(item.group(4)),
+                    urgent=urgent,
                     pool_note=note,
+                    to_region=to_region,
+                    remark=remark,
                 )
             )
+            continue
+        cross = _cross_header(line)
+        if cross:
+            header = cross
+            header_failed = False
             continue
         wh = _warehouse(line)
         op = next(((a, p) for t, a, p in _OPERATIONS if t in line), None)
         if wh and op:
-            header = (wh[0], wh[1], op[0], op[1])
+            header = (wh[0], wh[1], op[0], op[1], None)
             header_failed = False
         elif wh or op:
             header = None
             header_failed = True
-            out.errors.append((no, raw, "没认出仓或操作（例：Ethel仓释放、洛杉矶锁定库存转电商仓）"))
+            out.errors.append((no, raw, "没认出仓或操作（例：Ethel仓释放、洛杉矶锁定库存转电商仓、美西调美东）"))
         else:
             out.errors.append((no, raw, "既不是标题行，也不是「货号 数量PC」"))
     return out
+
+
+def _same_place(decided: str, written: str) -> bool:
+    """A written region (美东 = "NJ") covers both of its warehouses."""
+    return decided == written or (written == "NJ" and decided.startswith("NJ("))
 
 
 def _decision_key(d: Decision) -> tuple[str, str, str]:
@@ -267,7 +354,7 @@ def _boss_decision(
     matches, problem = match(line.base, products)
     lead = matches[0] if matches else None
     case = lead.case_pack if lead and lead.case_pack > 0 else None
-    notes = []
+    notes = [f"外部备注：{line.remark}"] if line.remark else []
     if problem:
         notes.append(problem)
     elif not matches:
@@ -308,11 +395,14 @@ def _boss_decision(
         sku = lead.sku
     else:
         sku = line.base
-    to = (
-        ("NJ(Heller)" if line.region == "NJ" else "CA")
-        if line.action == REPLENISH_RETAIL
-        else line.region
-    )
+    if line.action == CROSS_REGION:
+        to = line.to_region
+    elif line.action == RETURN_TO_WHOLESALE:
+        to = line.warehouse  # back into the same site's wholesale stock
+    elif line.action == REPLENISH_RETAIL:
+        to = "NJ(Heller)" if line.region == "NJ" else "CA"
+    else:
+        to = line.region
     return Decision(
         sku=sku,
         product_id=lead.product_id if lead else f"boss:{line.base}",
@@ -346,10 +436,10 @@ def merge(
         ids = {p.product_id for p in match(line.base, products)[0]}
         same_place = [
             d for d in keep
-            if d.product_id in ids and (d.from_warehouse or "") == line.warehouse
+            if d.product_id in ids and _same_place(d.from_warehouse or "", line.warehouse)
         ]
         replaced = [d for d in same_place if _decision_key(d)[2] == line.kind]
-        opposite = _ADDS if line.kind == KIND_RELEASE else {KIND_RELEASE}
+        opposite = _OPPOSITE.get(line.kind, set())
         conflicted = [d for d in same_place if _decision_key(d)[2] in opposite]
         gone = {id(d) for d in replaced + conflicted}
         keep = [d for d in keep if id(d) not in gone]
