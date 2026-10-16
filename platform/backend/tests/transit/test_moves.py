@@ -126,3 +126,66 @@ def test_history_keeps_changes_and_last_seen(tmp_path):
     assert [(p.warehouse, p.run_id) for p in h[c.id].points] == [
         ("Heller", "r0"), ("Heller", "r2"), ("Ethel", "r3"), ("Ethel", "r4")]
     assert h[c.id].before(T0 + timedelta(hours=2, minutes=30)).run_id == "r2"
+
+
+def test_released_order_shows_where_it_is_locked_now():
+    o = hit("17937", ship=days(-14))
+    o.item = "89984"
+    before = box(days(1), warehouse="Ethel", orders=[o])
+    run_id = runs.save(_snap([before], T0 - timedelta(hours=5)))
+    now = _changed(box(days(1), warehouse="Heller"), T1)
+    now.id = before.id
+    other = box(days(5), warehouse="Ethel", orders=[o.model_copy()])
+    other.loading_order, other.container = "2026United-154", "CSNU5708501"
+    [m] = build_moves(_snap([now, other]), _hist(now, (T0, "Ethel"), run_id=run_id), S)
+    [x] = m.orders
+    assert x.relocked_quantity == 10
+    assert (x.side, x.still_locked, x.relocked_to, x.relocked_eta) == (
+        "from", False, "2026United-154 · CSNU5708501", days(5))
+
+
+def test_relock_counts_only_the_gain_on_a_container_that_already_held_some():
+    def lock(qty):
+        o = hit("18383", ship=days(5))
+        o.item, o.quantity = "89212", qty
+        return o
+
+    moved_then = box(days(1), warehouse="Ethel", orders=[lock(1968)])
+    other_then = box(days(9), warehouse="Ethel", orders=[lock(6120)])
+    run_id = runs.save(_snap([moved_then, other_then], T0 - timedelta(hours=7)))
+    moved_now = _changed(box(days(1), warehouse="Heller"), T1)
+    moved_now.id = moved_then.id
+    other_now = box(days(9), warehouse="Ethel", orders=[lock(8088)])
+    other_now.id, other_now.loading_order = other_then.id, "2026United-182"
+    [m] = build_moves(_snap([moved_now, other_now]), _hist(moved_now, (T0, "Ethel"), run_id=run_id), S)
+    [x] = m.orders
+    assert (x.relocked_to.split(" · ")[0], x.relocked_quantity, x.quantity) == ("2026United-182", 1968, 1968)
+
+
+def test_lock_rows_kept_and_attached_to_a_released_order():
+    from pfa_tools.tools.transit.models import OrderLock
+
+    o = hit("18938", ship=days(-11))
+    o.item, o.quantity = "89984", 8400
+    before = box(days(1), warehouse="Ethel", orders=[o])
+    run_id = runs.save(_snap([before], T0 - timedelta(hours=9)))
+    now = _changed(box(days(1), warehouse="Heller"), T1)
+    now.id = before.id
+    snap = _snap([now])
+    snap.order_locks = [OrderLock(order_number="18938", item="89984", warehouse="Ethel", status="Abnormal",
+                                  ordered=8400, locked=8400, locked_transit=1776)]
+    [m] = build_moves(snap, _hist(now, (T0, "Ethel"), run_id=run_id), S)
+    [x] = m.orders
+    assert (x.still_locked, x.now.status, x.now.on_hand, x.now.locked_transit) == (False, "Abnormal", 6624, 1776)
+
+
+def test_build_keeps_order_lock_rows_with_their_sku():
+    raw = {
+        "as_of": "2026-10-16", "pulled_at": NOW.isoformat(),
+        "transport_orders": [{"id": "c1", "containerNumber": "CSNU5708501", "toWarehouseId": "w1", "toWarehouseName": "Ethel"}],
+        "subs": {"c1": [{"productId": "p1", "number": "89984", "quantityTotal": 48000}]},
+        "product_locks": {"w1|p1": [{"id": "o1", "number": "18938", "statusName": "Abnormal", "quantityTotal": 8400,
+                                     "quantityLock": 8400, "quantityExpectedLock": 1776}]},
+    }
+    [l] = build(raw).order_locks
+    assert (l.order_number, l.item, l.warehouse, l.status, l.on_hand) == ("18938", "89984", "Ethel", "Abnormal", 6624)

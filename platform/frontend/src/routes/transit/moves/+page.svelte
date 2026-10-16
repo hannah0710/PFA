@@ -56,7 +56,7 @@
 <p class="text-muted small" style="margin:0 0 var(--space-2)">
 	来自门户运输单的修改记录（Trace 里的"运输目标仓库变更"）。门户只记改了，不记从哪个仓改到哪个仓：
 	原仓 / 新仓按改仓前后两次拉取时看到的仓推出来，改仓发生在第一次拉取之前的原仓未知。
-	订单是锁在这个柜上的订单，原仓的排前面——这些订单的货不再去它们的仓。点一行看订单和 SKU。
+	订单包括现在锁在这个柜上的，以及改仓前锁在这个柜上、之后被改锁到别的柜或释放了的（"现在"一列写明），原仓的排前面。点一行看订单和 SKU。
 </p>
 
 <div class="toolbar">
@@ -129,7 +129,23 @@
 													<td class="num">{n(o.quantity)}</td>
 													<td>{md(o.ship_date)}</td>
 													<td>{md(o.cancel_date)}</td>
-													<td class:red={!o.still_locked}>{o.still_locked ? '仍锁在本柜' : '锁已不在本柜'}</td>
+													<td class:red={!o.still_locked && (!o.now || o.now.locked < o.now.ordered)}>
+														{#if o.still_locked}
+															仍锁在本柜
+														{:else}
+															{#if o.relocked_to}
+																<div>改锁 {n(o.relocked_quantity)} 件到 {o.relocked_to}{o.relocked_eta ? `（ETA ${md(o.relocked_eta)}）` : ''}</div>
+															{/if}
+															{#if o.now}
+																<div class="small">
+																	订单 {o.now.status}：订 {n(o.now.ordered)}，已锁 {n(o.now.locked)}
+																	（现货 {n(o.now.locked - o.now.locked_transit)} / 在途 {n(o.now.locked_transit)}）{#if o.now.locked < o.now.ordered}，还缺 {n(o.now.ordered - o.now.locked)}{/if}
+																</div>
+															{:else}
+																<div class="small">原仓查不到这个 SKU 的锁（订单可能已发货或取消）</div>
+															{/if}
+														{/if}
+													</td>
 												</tr>
 											{/each}
 										</tbody>

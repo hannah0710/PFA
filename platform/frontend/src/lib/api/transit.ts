@@ -8,6 +8,7 @@ export interface OrderHit {
 	order_number: string;
 	customer: string;
 	warehouse: string;
+	status: string;
 	/** the company the order belongs to (United Scents LLC, MY SALES LLC …) */
 	corp: string;
 	external_corp: string;
@@ -20,6 +21,12 @@ export interface OrderHit {
 export interface MoveOrder extends OrderHit {
 	side: 'from' | 'to' | 'other';
 	still_locked: boolean;
+	/** when no longer on this container: where its lock is now, if seen */
+	relocked_to: string;
+	relocked_eta: string | null;
+	relocked_quantity: number;
+	/** the order's lock on this SKU at its warehouse now; null = none found */
+	now: { status: string; ordered: number; locked: number; locked_transit: number } | null;
 }
 
 export interface Move {

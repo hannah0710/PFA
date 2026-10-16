@@ -95,12 +95,17 @@ def _run(run_id: str) -> Optional[Snapshot]:
         return None
 
 
+def snapshot_before(history: History, container_id: str, at: datetime) -> Optional[Snapshot]:
+    """The last pull before `at` that saw the container."""
+    track = history.get(container_id)
+    point = track.before(at) if track else None
+    return _run(point.run_id) if point else None
+
+
 def seen_before(history: History, container_id: str, at: datetime) -> Optional[Container]:
     """The container as the last pull before `at` saw it (its lines, locks,
     orders then)."""
-    track = history.get(container_id)
-    point = track.before(at) if track else None
-    snap = _run(point.run_id) if point else None
+    snap = snapshot_before(history, container_id, at)
     if snap is None:
         return None
     return next((c for c in [*snap.containers, *snap.others] if c.id == container_id), None)

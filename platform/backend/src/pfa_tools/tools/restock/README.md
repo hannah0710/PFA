@@ -47,6 +47,12 @@ Each day lives in `~/.pfa-tools/restock/<date>/` (`PFA_DATA_DIR` moves it):
 | `settings.json` | The settings this day was computed with |
 | `boss.txt` | The external ad-hoc requests merged into this day |
 
+**Every pull is kept** (`history.py`, from 2026-10-16). A day's folder only
+holds its latest data, so before a second pull, a 「刷新待审核订单」, a
+「查找释放订单」 or a changed external list overwrites anything, the copy about
+to go is gzipped into `<date>/history/<HHMMSS>-<kind>/`, and each pull or
+change is logged in `<date>/pulls.jsonl`. The 历史 page shows the log per day.
+
 ## Pages
 
 | Page | What it's for |

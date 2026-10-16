@@ -19,12 +19,30 @@ class OrderHit(BaseModel):
     order_number: str
     customer: str = ""
     warehouse: str = ""  # the order's warehouse
+    status: str = ""  # Confirmed / Preparing / Abnormal
     corp: str = ""  # the company the order belongs to (United Scents LLC, MY SALES LLC …)
+    product_id: str = ""
     external_corp: str = ""  # the order's external company, when it has one
     item: str = ""
     quantity: float = 0
     ship_date: Optional[date] = None
     cancel_date: Optional[date] = None
+
+
+class OrderLock(BaseModel):
+    """One order's lock on one SKU at one warehouse (an OrderLockPaged row)."""
+
+    order_number: str
+    item: str
+    warehouse: str = ""
+    status: str = ""
+    ordered: float = 0
+    locked: float = 0  # all of it: on hand + in transit
+    locked_transit: float = 0
+
+    @property
+    def on_hand(self) -> float:
+        return self.locked - self.locked_transit
 
 
 class Change(BaseModel):
@@ -120,6 +138,14 @@ class MoveOrder(OrderHit):
     #: Still locked on this container at this pull; False = it was before
     #: the change (an earlier pull saw it) and isn't any more.
     still_locked: bool = True
+    #: When not: the container the lock is on now, if this pull saw it
+    #: ("2026United-154 · CSNU5708501"), and that container's ETA.
+    relocked_to: str = ""
+    relocked_eta: Optional[date] = None
+    relocked_quantity: float = 0  # pieces more on those containers than before the change
+    #: The order's lock on this SKU at its warehouse at this pull (None = it
+    #: holds none there any more, or wasn't looked up).
+    now: Optional[OrderLock] = None
 
 
 class MoveLine(BaseModel):
@@ -172,6 +198,8 @@ class Snapshot(BaseModel):
     #: looked up for the moves; not counted anywhere else.
     others: list[Container] = Field(default_factory=list)
     moves: list[Move] = Field(default_factory=list)
+    #: Every order × SKU lock row read this pull (the orders behind the moves).
+    order_locks: list[OrderLock] = Field(default_factory=list)
     requests: int = 0
     #: Parts of the pull that failed without failing it (shown on the pages).
     warnings: list[str] = Field(default_factory=list)

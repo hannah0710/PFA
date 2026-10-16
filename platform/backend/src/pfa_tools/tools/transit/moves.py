@@ -16,8 +16,8 @@ in the window listed with it.
 from datetime import datetime, timedelta
 from typing import Optional
 
-from pfa_tools.tools.transit.history import History, seen_before
-from pfa_tools.tools.transit.models import Container, Move, MoveLine, MoveOrder, Snapshot, Step
+from pfa_tools.tools.transit.history import History, seen_before, snapshot_before
+from pfa_tools.tools.transit.models import Container, Move, MoveLine, MoveOrder, OrderLock, Snapshot, Step
 from pfa_tools.tools.transit.settings import Settings
 
 def _ends(points: list[tuple[datetime, str]], at: datetime, changes: list[datetime]):
@@ -44,6 +44,8 @@ def _sides(warehouse: str, frm: str, to: str) -> str:
 def build_moves(snapshot: Snapshot, history: History, settings: Settings) -> list[Move]:
     """Moves within `move_days`; `history` is as it was before this pull."""
     since = snapshot.pulled_at - timedelta(days=settings.move_days)
+    locked_on = _locks(snapshot)
+    now = {(l.order_number, l.item, l.warehouse): l for l in snapshot.order_locks}
     out: list[Move] = []
     for c in [*snapshot.containers, *snapshot.others]:
         times = [ch.at for ch in c.changes]
@@ -69,8 +71,10 @@ def build_moves(snapshot: Snapshot, history: History, settings: Settings) -> lis
             status_name=c.status_name, eta=c.eta, arrived=c.arrived, earlier=earlier[::-1],
         )
         old = seen_before(history, c.id, last.at)
+        old_snap = snapshot_before(history, c.id, last.at)
         move.lines = _lines(c, old)
-        move.orders = _orders(c, old, move.from_warehouse, move.to_warehouse or c.warehouse)
+        move.orders = _orders(c, old, move.from_warehouse, move.to_warehouse or c.warehouse,
+                              locked_on, _locks(old_snap) if old_snap else {}, now)
         out.append(move)
     out.sort(key=lambda m: m.at, reverse=True)
     return out
@@ -88,7 +92,22 @@ def _lines(c: Container, old: Optional[Container]) -> list[MoveLine]:
     ]
 
 
-def _orders(c: Container, old: Optional[Container], frm: str, to: str) -> list[MoveOrder]:
+Locks = dict[tuple[str, str], dict[str, tuple[Container, float]]]
+
+
+def _locks(snapshot: Snapshot) -> Locks:
+    """(order, SKU) → {container id: (container, pieces locked on it)}."""
+    out: Locks = {}
+    for c in [*snapshot.containers, *snapshot.others]:
+        for o in c.orders:
+            per = out.setdefault((o.order_number, o.item), {})
+            per[c.id] = (c, per.get(c.id, (c, 0))[1] + o.quantity)
+    return out
+
+
+def _orders(c: Container, old: Optional[Container], frm: str, to: str,
+            locked_on: Locks, locked_before: Locks,
+            now_locks: dict[tuple[str, str, str], OrderLock]) -> list[MoveOrder]:
     out: list[MoveOrder] = []
     now = {(o.order_number, o.item) for o in c.orders}
     for o in c.orders:
@@ -99,7 +118,22 @@ def _orders(c: Container, old: Optional[Container], frm: str, to: str) -> list[M
             # of the warehouse it was headed for then (older pulls didn't
             # record the order's warehouse).
             wh = o.warehouse or old.warehouse
-            out.append(MoveOrder(**{**o.model_dump(), "warehouse": wh}, side=_sides(wh, frm, to), still_locked=False))
+            # where its lock went: containers holding more of it than before
+            # the change (one already holding some of it shows only the gain)
+            key = (o.order_number, o.item)
+            was = locked_before.get(key, {})
+            gains = [
+                (x, qty - was.get(cid, (x, 0))[1])
+                for cid, (x, qty) in locked_on.get(key, {}).items()
+                if cid != c.id and qty > was.get(cid, (x, 0))[1]
+            ]
+            out.append(MoveOrder(
+                **{**o.model_dump(), "warehouse": wh}, side=_sides(wh, frm, to), still_locked=False,
+                relocked_to="、".join(" · ".join(v for v in (x.loading_order, x.container) if v) for x, _ in gains),
+                relocked_eta=max((x.eta for x, _ in gains if x.eta), default=None),
+                relocked_quantity=sum(q for _, q in gains),
+                now=now_locks.get((o.order_number, o.item, wh)),
+            ))
     rank = {"from": 0, "other": 1, "to": 2}
     out.sort(key=lambda o: (rank[o.side], o.ship_date or datetime.max.date(), o.order_number))
     return out

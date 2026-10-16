@@ -28,6 +28,23 @@ def _sheet(wb: Workbook, title: str, headers: list[str], rows: list[list], width
     return ws
 
 
+def _now(o: dict) -> str:
+    """Where a lock that left a moved container is now."""
+    parts = []
+    if o["relocked_to"]:
+        parts.append(f"改锁 {o['relocked_quantity']:,.0f} 件到 {o['relocked_to']}")
+    n = o["now"]
+    if n:
+        line = (f"订单 {n['status']}：订 {n['ordered']:,.0f}，已锁 {n['locked']:,.0f}"
+                f"（现货 {n['locked'] - n['locked_transit']:,.0f} / 在途 {n['locked_transit']:,.0f}）")
+        if n["locked"] < n["ordered"]:
+            line += f"，还缺 {n['ordered'] - n['locked']:,.0f}"
+        parts.append(line)
+    else:
+        parts.append("原仓查不到这个 SKU 的锁（订单可能已发货或取消）")
+    return "否；" + "；".join(parts)
+
+
 def workbook(result: dict) -> bytes:
     wb = Workbook()
     wb.remove(wb.active)
@@ -73,7 +90,8 @@ def workbook(result: dict) -> bytes:
         for o in m["orders"]:
             corp = o["corp"] + (f"（外部 {o['external_corp']}）" if o["external_corp"] else "")
             move_rows.append(head + [side[o["side"]], o["warehouse"], o["order_number"], corp, o["customer"], o["item"],
-                                     o["quantity"], o["ship_date"], "是" if o["still_locked"] else "否（改仓后锁已不在本柜）"])
+                                     o["quantity"], o["ship_date"], "是" if o["still_locked"] else _now(o)])
+
     _sheet(wb, "调仓", [
         "改仓时间", "改仓人", "柜号", "运输单", "装柜单", "原仓", "新仓", "当前状态", "ETA", "柜内件数",
         "订单归属", "订单所在仓", "订单", "订单公司", "客户", "SKU", "锁定件数", "Ship Date", "仍锁在本柜",

@@ -34,7 +34,7 @@ from pfa_tools.integrations.pfa.client import PfaApiError, PfaClient
 from pfa_tools.integrations.pfa.ids import CORP_PFA
 from pfa_tools.integrations.pfa.parse import day
 from pfa_tools.tools.transit.history import History, seen_before
-from pfa_tools.tools.transit.models import Change, Container, Line, OrderHit, Snapshot
+from pfa_tools.tools.transit.models import Change, Container, Line, OrderHit, OrderLock, Snapshot
 from pfa_tools.tools.transit.scope import in_scope
 from pfa_tools.tools.transit.settings import Settings
 from pfa_tools.tools.transit.unload import arrival_day, is_stale
@@ -42,6 +42,10 @@ from pfa_tools.tools.transit.unload import arrival_day, is_stale
 Progress = Callable[[str, int, int], None]
 
 LIVE_STATUSES = [ep.TRANSPORT_LOADING, ep.TRANSPORT_IN_TRANSIT, ep.TRANSPORT_RECEIVING]
+#: Orders that hold stock: confirmed, being prepared, and abnormal — the portal
+#: marks an order abnormal when the in-transit stock it was locked on changes
+#: (a container sent elsewhere), so those matter most here.
+ORDER_STATUSES = [ep.ORDER_CONFIRMED, ep.ORDER_PREPARING, ep.ORDER_ABNORMAL]
 ALL_STATUSES = [ep.TRANSPORT_CANCELED, ep.TRANSPORT_WAIT, *LIVE_STATUSES, ep.TRANSPORT_ARRIVED]
 #: How the log words a target-warehouse change, in either language.
 WAREHOUSE_CHANGE = ("target warehouse change", "目标仓库变更")
@@ -71,7 +75,7 @@ def order_lock_filter(client: PfaClient, corp_id: str, warehouse_id: str) -> dic
     if not products or not products[0].get("id"):
         raise RuntimeError("商品主数据为空，拿不到订单查询的默认条件")
     base = client.default_filter(ep.STOCK_SELECT_VIEW, productId=products[0]["id"], corpId=corp_id)
-    return {**base, "corpId": corp_id, "warehouseId": warehouse_id, "statuses": [ep.ORDER_CONFIRMED], "productId": ""}
+    return {**base, "corpId": corp_id, "warehouseId": warehouse_id, "statuses": ORDER_STATUSES, "productId": ""}
 
 
 def fetch(
@@ -147,17 +151,18 @@ def _fetch_moves(client: PfaClient, raw: dict, containers: list[Container], sett
         cid: [e for e in rows if is_warehouse_change(str(e.get("description") or ""))]
         for cid, rows in zip(ids, logs)
     }
-    first_change = {
-        cid: min(at for e in rows if (at := _at(e)) and at >= since)
+    # the latest change in the window: the one a move is shown for
+    last_change = {
+        cid: max(at for e in rows if (at := _at(e)) and at >= since)
         for cid, rows in raw["logs"].items()
         if any((at := _at(e)) and at >= since for e in rows)
     }
-    if not first_change:
+    if not last_change:
         return
 
     # b. moved containers no longer on the list: where they are now
     base = client.default_filter(ep.TRANSPORT_ORDER_MANAGE)
-    lost = [cid for cid in gone if cid in first_change and gone[cid].shipment]
+    lost = [cid for cid in gone if cid in last_change and gone[cid].shipment]
     found = client.map(
         lambda cid: client.paged(
             ep.TRANSPORT_ORDER_PAGED,
@@ -179,7 +184,7 @@ def _fetch_moves(client: PfaClient, raw: dict, containers: list[Container], sett
     now = {c.id: c for c in [*containers, *(container_from(r) for r in raw["others"])]}
     keys: dict[tuple[str, str], str] = {}
     names: dict[str, str] = {}
-    for cid, at in first_change.items():
+    for cid, at in last_change.items():
         c = now.get(cid)
         if c is None:
             continue
@@ -187,7 +192,11 @@ def _fetch_moves(client: PfaClient, raw: dict, containers: list[Container], sett
         products = set(_locked_products(raw["subs"].get(cid)))
         sides = [(c.warehouse_id, c.corp_id)]
         if old:
+            # SKUs locked then — by the container's own lock count, and by
+            # the orders seen locked on it (the two don't always agree)
+            pid_of = {l.item: l.product_id for l in old.lines if l.product_id}
             products |= {l.product_id for l in old.lines if l.locked > 0 and l.product_id}
+            products |= {o.product_id or pid_of.get(o.item, "") for o in old.orders} - {""}
             sides.append((old.warehouse_id, old.corp_id))
             names[old.warehouse_id] = old.warehouse
         for wid, corp in set(sides):
@@ -195,7 +204,7 @@ def _fetch_moves(client: PfaClient, raw: dict, containers: list[Container], sett
                 for pid in products:
                     keys[(wid, pid)] = corp
     raw["warehouse_names"] = names
-    _lock_orders(client, raw, keys, lambda o, w, p: True, set(first_change), progress)
+    _lock_orders(client, raw, keys, lambda o, w, p: True, set(last_change), progress)
 
 
 def _fetch_orders(client: PfaClient, raw: dict, containers: list[Container], settings: Settings,
@@ -406,17 +415,27 @@ def build(raw: dict) -> Snapshot:
     # warehouse's lock rows it came in
     names = {**(raw.get("warehouse_names") or {}),
              **{c.warehouse_id: c.warehouse for c in every.values() if c.warehouse_id}}
+    item_of = {
+        r.get("productId"): r.get("number") or ""
+        for rows in (raw.get("subs") or {}).values() for r in rows or [] if r.get("productId")
+    }
     orders: dict[str, dict] = {}
     order_wh: dict[str, str] = {}
+    order_locks: list[OrderLock] = []
     for key, rows in (raw.get("product_locks") or {}).items():
-        wid = key.split("|", 1)[0]
+        wid, pid = key.split("|", 1)
         for o in rows or []:
             if o.get("id"):
                 orders.setdefault(o["id"], o)
                 order_wh.setdefault(o["id"], names.get(wid, ""))
+                order_locks.append(OrderLock(
+                    order_number=str(o.get("number") or ""), item=item_of.get(pid, ""), warehouse=names.get(wid, ""),
+                    status=o.get("statusName") or "", ordered=_num(o.get("quantityTotal")),
+                    locked=_num(o.get("quantityLock")), locked_transit=_num(o.get("quantityExpectedLock")),
+                ))
     details = raw.get("details") or {}
     for key, rows in (raw.get("expected_subs") or {}).items():
-        oid = key.split("|", 1)[0]
+        oid, pid = key.split("|", 1)
         head = orders.get(oid) or {}
         detail = details.get(oid) or {}
         for r in rows or []:
@@ -427,9 +446,11 @@ def build(raw: dict) -> Snapshot:
                 order_number=str(r.get("orderNumber") or head.get("number") or ""),
                 customer=detail.get("customerName") or head.get("customerName") or "",
                 warehouse=order_wh.get(oid, ""),
+                status=head.get("statusName") or "",
                 corp=head.get("corpName") or detail.get("corpName") or "",
                 external_corp=head.get("externalCorpName") or detail.get("externalCorpName") or "",
                 item=r.get("productNumber") or "",
+                product_id=pid,
                 quantity=_num(r.get("transportLockedQuantity")),
                 ship_date=day(detail.get("expectedDate") or head.get("expectedDate") or r.get("orderExpectedDate")),
                 cancel_date=day(detail.get("cancelDate")),
@@ -442,6 +463,7 @@ def build(raw: dict) -> Snapshot:
         source="live",
         containers=list(containers.values()),
         others=list(others.values()),
+        order_locks=order_locks,
         requests=int(raw.get("requests") or 0),
         warnings=list(raw.get("warnings") or []),
     )
