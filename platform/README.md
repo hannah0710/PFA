@@ -7,8 +7,9 @@ package `pfa_tools`) and one SvelteKit frontend (`frontend/`). Tools so far:
 - **补货建议** (`tools/restock/`, pages `/restock`), moved from
   `../restock-advisor` on 2026-10-08 with identical results. See
   [its README](backend/src/pfa_tools/tools/restock/README.md).
+- **海运在途监控** (`tools/transit/`, pages `/transit`), described below.
 
-One login serves both tools.
+One login serves every tool.
 
 Everything a tool shows is a suggestion, not an instruction.
 
@@ -56,7 +57,7 @@ backend/src/pfa_tools/
                        own default filter, a small thread pool), endpoints, ids
   tools/<tool>/        one folder per tool: its rules, api.py (router), sources
   api/main.py          mounts every tool's /api router and serves frontend/build
-  cli.py               ./pfa <tool> <command> (fulfillment …, restock run …)
+  cli.py               ./pfa <tool> <command> (fulfillment …, restock run …, transit …)
 frontend/src/
   lib/api/             typed API calls per tool
   lib/<tool>/          page state shared by a tool's pages
@@ -178,3 +179,90 @@ To load that day as a run:
   signal: compare it with a pasted list after a live pull.
 - Other warehouses: `integrations/pfa/ids.py` lists only Vernon 2640. NJ
   warehouses are shared by several companies and need confirming first.
+
+## 海运在途监控 (`tools/transit/`)
+
+Which overseas containers are on their way, when each reaches which warehouse,
+what's in it, whether a warehouse can unload what arrives each day, and what
+looks wrong.
+
+```
+./pfa transit pull     log in, pull, save (~/.pfa-tools/transit/runs/<time>/)
+./pfa transit show     the latest pull's summary
+./pfa transit probe    one response per transport endpoint (field check)
+```
+
+**Pull** (`sources/live.py`):
+1. `TransportOrderPaged`, the transport-order list (biz.pfa.com/transport-order/manage),
+   type Overseas, status In Loading / In Transit / Receiving. The query must
+   use Pfa Technology LLC as `corpId`. The login's default corp (MY SALES)
+   returns no overseas orders.
+   One row per container: number, loading order (`orderNumber`, 2026MT-208),
+   forwarder note (`bak`), ETA (`deliveryDate`), destination warehouse
+   (`toWarehouseName`), and receiving start (`arrivedDate`).
+2. `TransportOrderSubSelect` per container in scope: its SKUs, and the pieces
+   customer orders have locked on it (`quantityLock`).
+3. Customer orders waiting on these containers, when "拉数时检查锁柜订单" is
+   on. This step runs only for locked SKUs on containers still at sea:
+   `OrderLockPaged` per (warehouse, product) gives the orders and their ship
+   dates. `OrderExpectedSubPaged` runs only for orders whose ship date is
+   earlier than the container's arrival + window, and says which container
+   the lock is on. `OrderDetails` then gives the cancel dates. Neither
+   OrderExpectedSubPaged nor StockExpectedPaged lists in bulk: with a blank
+   order or product they return nothing.
+
+4. Target-warehouse changes. `OperationInfoSelect` (the "Trace" popup, POST
+   `id` + `sourceType` 9) gives each transport order's log. A warehouse change
+   reads "Transportation Target Warehouse Change" (运输目标仓库变更). The log
+   is checked for every container in scope, plus the ones seen in scope within
+   `move_days` that have left the on-the-way list since. A container can be
+   moved and received before the next pull, like OOLU9967262 on 10-15. Those
+   are looked up again by their transport-order number. For each change, the
+   orders locked on that container are looked up at the old and the new
+   warehouse.
+
+**Moves** (`moves.py`, `history.py`). The log says *when* the target warehouse
+changed and *who* changed it, but not from what to what. The pulls tell
+instead. `warehouse_history.json` keeps each container's warehouse per pull
+(and in which run), built from the saved runs the first time.
+- The warehouse at the last pull before the change is the old one; the one at
+  the first pull after is the new one.
+- A change made before the first pull that saw the container has an unknown
+  old warehouse.
+- A first assignment (from no warehouse) is not a move. Neither is a change
+  that ends where it started.
+- Orders shown for a move:
+  - those locked on the container now;
+  - those locked on it at the last pull before the change that aren't locked
+    on it any more (the lock was released or moved).
+
+**Scope.** The warehouses in settings (default: Vernon 2640, Ethel, Heller,
+Onderdonk) plus any container with no warehouse yet that sails to one of
+their ports. Containers for agents, transfers and other countries are left out.
+
+**Unloading pressure** (`unload.py`). A container reaches the warehouse on
+ETA + offset. A container that is late counts as arriving today. Each day a
+warehouse unloads up to its capacity for that weekday (settings, per warehouse).
+Containers that don't fit wait until the next day. A day is yellow when some
+wait, and red when more than an average day's work is waiting. A record late
+beyond "陈旧" days is left out. Receiving containers don't queue.
+
+**Exceptions** (`exceptions.py`). Four groups:
+- **ETA passed but not arrived.**
+- **Stuck or doubtful.** This covers:
+  - receiving for too long, counted from `arrivedDate`;
+  - stale records;
+  - the portal's 收货异常 flag;
+  - no container number;
+  - no warehouse.
+- **Order impact.** An order line waits on a container that reaches the
+  warehouse after its ship or cancel date, or within the window before the
+  ship date. Orders of the customers in "订单检查排除客户" (default DC Temu,
+  MY TRADING INC, same as fulfillment) are skipped; one issue per order per
+  container.
+- **Target warehouse changed.** A move within `move_days`. It is high when
+  orders of the old warehouse were locked on the container.
+
+On 10-15 the transport list held 425 overseas orders. 230 were in scope;
+78 of them were stale (ETA more than 30 days ago, still not received), some
+from 2021–2025. These old records are why "陈旧" is a separate setting.

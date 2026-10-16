@@ -23,6 +23,7 @@ from pfa_tools.integrations.pfa.auth import tokens
 from pfa_tools.integrations.pfa.client import PfaApiError
 from pfa_tools.tools.restock import boss, config, pending, pipeline, release_orders, same_product
 from pfa_tools.tools.restock import settings as settings_mod
+from pfa_tools.tools.restock import history as pull_log  # `history` is the endpoint below
 from pfa_tools.tools.restock.products import display_code
 from pfa_tools.tools.restock.report.html import _attention_views
 from pfa_tools.tools.restock.report.labels import (
@@ -367,11 +368,18 @@ def boss_preview(body: dict = Body(...)) -> dict:
 def boss_apply(body: dict = Body(...)) -> dict:
     day = pick_day(body.get("d"))
     text = str(body.get("text") or "")
+    path = boss_path(day)
+    before = path.read_text(encoding="utf-8") if path.exists() else ""
+    if text.strip() == before.strip():
+        return {"day": day, "lines": len(boss.parse(text).lines)}
+    replaced = pull_log.archive(out_dir() / day, pull_log.BOSS, [path])
     if text.strip():
-        boss_path(day).write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
     else:
-        boss_path(day).unlink(missing_ok=True)
-    return {"day": day, "lines": len(boss.parse(text).lines)}
+        path.unlink(missing_ok=True)
+    lines = len(boss.parse(text).lines)
+    pull_log.log(out_dir() / day, pull_log.BOSS, action="清除" if not text.strip() else "更新", lines=lines, replaced=replaced)
+    return {"day": day, "lines": lines}
 
 
 @router.get("/attention")
@@ -495,6 +503,7 @@ def history() -> list[dict]:
             "day": day,
             "snapshot": (out_dir() / day / "settings.json").exists(),
             "boss": (out_dir() / day / "boss.txt").exists(),
+            "pulls": pull_log.entries(out_dir() / day),
         }
         for day in days()
     ]
@@ -593,7 +602,7 @@ def _pull(job: jobs.Job) -> str:
         _cache.clear()
     # Then the lock stock orders behind today's releases — on the same login.
     try:
-        _pull_release_orders(today, job)
+        _pull_release_orders(today, job, keep_previous=False)
     except Exception as exc:  # the pull itself is saved; this can be redone from the page
         job.message = f"释放订单没查到：{exc}"
     return today
@@ -608,9 +617,13 @@ def _pull_pending(day: str, job: jobs.Job) -> str:
     try:
         with RestockClient(token) as client:
             raw_dir = out_dir() / day / "raw"
-            pending.fetch(client, raw_dir, log=lambda m: job.progress(m))
+            replaced = pull_log.archive(
+                out_dir() / day, pull_log.PENDING, [raw_dir / pending.FILE, raw_dir / "products.json"]
+            )
+            got = pending.fetch(client, raw_dir, log=lambda m: job.progress(m))
             # Also the product master (case packs for codes the report lacks).
             pipeline._fetch_products(client, raw_dir, log=lambda m: job.progress(m))
+            pull_log.log(out_dir() / day, pull_log.PENDING, pending_orders=len(got.get("orders") or []), replaced=replaced)
     except PfaApiError as exc:
         if exc.is_auth_error:
             tokens.forget()
@@ -621,8 +634,11 @@ def _pull_pending(day: str, job: jobs.Job) -> str:
     return day
 
 
-def _pull_release_orders(day: str, job: jobs.Job) -> str:
-    """The lock stock orders behind every release on the day's list."""
+def _pull_release_orders(day: str, job: jobs.Job, keep_previous: bool = True) -> str:
+    """The lock stock orders behind every release on the day's list.
+
+    `keep_previous`: archive the day's earlier lookup first (a full pull has
+    already archived it with everything else)."""
     from pfa_tools.tools.restock.client import RestockClient
 
     codes = release_codes(view(day))
@@ -630,7 +646,16 @@ def _pull_release_orders(day: str, job: jobs.Job) -> str:
     token = tokens.get()
     try:
         with RestockClient(token) as client:
-            release_orders.fetch(client, out_dir() / day / "raw", codes, log=lambda m: job.progress(m))
+            raw_dir = out_dir() / day / "raw"
+            replaced = (
+                pull_log.archive(out_dir() / day, pull_log.RELEASE_ORDERS, [raw_dir / release_orders.FILE])
+                if keep_previous else None
+            )
+            got = release_orders.fetch(client, raw_dir, codes, log=lambda m: job.progress(m))
+            pull_log.log(
+                out_dir() / day, pull_log.RELEASE_ORDERS,
+                codes=len(got.get("codes") or {}), orders=len(got.get("orders") or {}), replaced=replaced,
+            )
     except PfaApiError as exc:
         if exc.is_auth_error:
             tokens.forget()

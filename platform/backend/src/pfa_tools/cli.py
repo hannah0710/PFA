@@ -6,6 +6,9 @@
     ./pfa fulfillment report          print the latest run's summary
     ./pfa fulfillment export          write the warehouse / sales Excel files
     ./pfa fulfillment probe           print one response per endpoint (field check)
+    ./pfa transit pull                log in, pull every overseas container, save the run
+    ./pfa transit show                print the latest run's summary
+    ./pfa transit probe               print one response per transport endpoint
     ./pfa restock run                 log in, pull the restock report, write Excel + HTML
     ./pfa restock run --replay DIR    recompute a saved day's raw/ folder
 """
@@ -23,6 +26,8 @@ from pfa_tools.core.config import APP_NAME, PORT
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 fulfillment = typer.Typer(no_args_is_help=True, help="仓库订单履约建议")
 app.add_typer(fulfillment, name="fulfillment")
+transit = typer.Typer(no_args_is_help=True, help="海运在途柜监控")
+app.add_typer(transit, name="transit")
 
 
 def _restock_cli():
@@ -182,6 +187,74 @@ def _summary(run_id: str) -> None:
         f"  containers to pick up: {s['containers']} (arrived: {r['arrived']['mode']}, {r['arrived']['count']})\n"
         f"  past cancel date: {', '.join(s['past_cancel']) or '—'}   abnormal in-transit locks: {s['stale_locks']}"
     )
+
+
+@transit.command("pull")
+def transit_pull() -> None:
+    """Log in, pull every overseas container, save the run."""
+    from pfa_tools.tools.transit import service
+
+    def progress(stage: str, done: int = 0, total: int = 0) -> None:
+        typer.echo(f"  {stage} {done}/{total}" if total else f"  {stage}")
+
+    run_id = service.pull(progress)
+    typer.echo(f"saved {run_id}")
+    _transit_summary(run_id)
+
+
+@transit.command("show")
+def transit_show(run: Optional[str] = typer.Option(None, help="Run id; the latest when left out.")) -> None:
+    """Print a saved run's summary."""
+    from pfa_tools.tools.transit import runs
+
+    run_id = run or runs.latest()
+    if not run_id:
+        raise typer.Exit("还没有拉过数据：先运行 ./pfa transit pull")
+    _transit_summary(run_id)
+
+
+def _transit_summary(run_id: str) -> None:
+    from pfa_tools.tools.transit import service
+
+    r = service.result(run_id)
+    s = r["summary"]
+    typer.echo(
+        f"{r['run']['pulled_at'].isoformat()[:16]}  海上 {s['on_water']} 柜 · 收货中 {s['receiving']} · "
+        f"7 天内到 {s['arriving_soon']} · 陈旧记录 {s['stale']}"
+    )
+    for w in s["by_warehouse"]:
+        typer.echo(f"  {w['warehouse']:<14} 海上 {w['on_water']:>3}  收货中 {w['receiving']:>2}  7 天内到 {w['arriving_soon']:>2}")
+    typer.echo("  异常：" + "  ".join(f"{r['groups'][g]} {n}" for g, n in s["issues"].items()))
+    if s["pressure_days"]:
+        typer.echo(f"  未来 14 天有 {s['pressure_days']} 天卸不完，最早 {s['first_pressure_day']}")
+    for m in r["moves"]:
+        old = sum(1 for o in m["orders"] if o["side"] == "from")
+        typer.echo(
+            f"  改仓 {m['at'].astimezone():%m/%d %H:%M} {m['container'] or m['key']}: "
+            f"{m['from_warehouse'] or '原仓未知'} → {m['to_warehouse'] or m['warehouse_now']}"
+            f"（{m['status_name']}，锁在柜上的订单 {len(m['orders'])} 行，原仓 {old} 行）"
+        )
+    for w in r["run"]["warnings"]:
+        typer.echo(f"  ! {w}")
+
+
+@transit.command("probe")
+def transit_probe(
+    out: Optional[Path] = typer.Option(None, help="Write the JSON here instead of printing it."),
+) -> None:
+    """Log in and print one sample response from each transport endpoint."""
+    from pfa_tools.integrations.pfa.auth import tokens
+    from pfa_tools.integrations.pfa.client import PfaClient
+    from pfa_tools.tools.transit.sources import live
+
+    with PfaClient(tokens.get()) as client:
+        sample = live.probe(client)
+    text = json.dumps(sample, ensure_ascii=False, indent=2)
+    if out:
+        out.write_text(text, encoding="utf-8")
+        typer.echo(f"wrote {out}")
+    else:
+        typer.echo(text)
 
 
 if __name__ == "__main__":

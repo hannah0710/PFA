@@ -143,6 +143,26 @@ export interface TrialRow {
 	removed: string[];
 }
 
+export interface PullEntry {
+	at: string;
+	kind: string;
+	rows?: number;
+	total?: number;
+	pending_orders?: number;
+	codes?: number;
+	orders?: number;
+	action?: string;
+	lines?: number;
+	replaced?: string | null;
+}
+
+export interface HistoryDay {
+	day: string;
+	snapshot: boolean;
+	boss: boolean;
+	pulls: PullEntry[];
+}
+
 export interface Meta {
 	days: string[];
 	tabs: { key: string; label: string }[];
@@ -166,7 +186,7 @@ export const restockApi = {
 	trial: (s: Settings, d?: string | null) =>
 		request<{ day: string; rows: TrialRow[] }>('POST', `${BASE}/settings/trial${query({ d })}`, s),
 	recompute: (d: string) => request<{ day: string }>('POST', `${BASE}/recompute`, { d }),
-	history: () => request<{ day: string; snapshot: boolean; boss: boolean }[]>('GET', `${BASE}/history`),
+	history: () => request<HistoryDay[]>('GET', `${BASE}/history`),
 	fetch: () => request<Job>('POST', `${BASE}/fetch`),
 	fetchPending: (d: string) => request<Job>('POST', `${BASE}/pending/fetch`, { d }),
 	fetchReleaseOrders: (d: string) => request<Job>('POST', `${BASE}/release-orders/fetch`, { d }),

@@ -57,3 +57,34 @@ ORDER_PREPARING = 20
 
 EXPECTED_IN_TRANSIT = 1
 EXPECTED_OVERDUE = -1
+
+#: Transport orders (运输单) — biz.pfa.com/transport-order/manage
+#: (/src/views/transport-order/Manage.vue). One row per shipment: systemNumber
+#: (CQ…), containerNumber, bak (装柜单号 / note), departureDate,
+#: deliveryDate / expectedDate (ETA), arrivedDate, status, type, toWarehouseId,
+#: destinationName, totalCasesQuantity / totalPiecesQuantity (+ …Received),
+#: receiveAbnormal. Filter: statuses, type, deliveryDateBegin/End, keyword …
+TRANSPORT_ORDER_MANAGE = f"{BIZ_HOST}/TransportOrders/TransportOrderManage"
+TRANSPORT_ORDER_PAGED = f"{BIZ_HOST}/TransportOrders/TransportOrderPaged"
+#: One transport order's lines (POST {id}) — what the manage grid expands to.
+TRANSPORT_ORDER_SUB_SELECT = f"{BIZ_HOST}/TransportOrders/TransportOrderSubSelect"
+#: Every transport order's lines at once (/transport-order/sub-query):
+#: transportOrderId, systemNumber, productId, quantityTotal, quantityReceived …
+TRANSPORT_ORDER_SUB_QUERY = f"{BIZ_HOST}/TransportOrders/TransportOrderSubQuery"
+TRANSPORT_ORDER_SUB_PAGED = f"{BIZ_HOST}/TransportOrders/TransportOrderSubPaged"
+
+#: transportOrderStatus / transportOrderType, from the portal's enums.
+TRANSPORT_CANCELED = -10
+TRANSPORT_WAIT = 10
+TRANSPORT_LOADING = 15
+TRANSPORT_IN_TRANSIT = 20
+TRANSPORT_RECEIVING = 25
+TRANSPORT_ARRIVED = 30
+TRANSPORT_TYPE_OVERSEAS = 2
+
+#: A record's change log — the "Trace" popup on the transport-order grid
+#: (/src/components/OperationTooltip.vue). POST id + sourceType; rows:
+#: operationTime (+08:00), operatorName, description (in the request's
+#: language, e.g. "Transportation Target Warehouse Change" / 运输目标仓库变更).
+OPERATION_INFO_SELECT = f"{BIZ_HOST}/OperationInfos/OperationInfoSelect"
+OPERATION_SOURCE_TRANSPORT = 9  # enums.operationSourceType.transportOrder

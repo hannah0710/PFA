@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
-from pfa_tools.tools.restock import config, orders, pending, same_product, units, velocity
+from pfa_tools.tools.restock import config, history, orders, pending, same_product, units, velocity
 from pfa_tools.tools.restock.models import Decision, ProductRow
 from pfa_tools.tools.restock.products import attach as attach_master
 from pfa_tools.tools.restock.products import item_code, parse_products
@@ -179,6 +179,13 @@ def fetch(
     from pfa_tools.tools.restock.client import RestockClient
 
     ruleset = build_rules(settings or Settings())
+    # A second pull the same day would overwrite the first: keep it.
+    day_dir = raw_dir.parent
+    archived = None
+    if (raw_dir / "rows.json").exists():
+        archived = history.archive(
+            day_dir, history.FULL, history.raw_files(raw_dir) + [day_dir / "settings.json"]
+        )
     raw_dir.mkdir(parents=True, exist_ok=True)
     with RestockClient(token) as client:
         log("拉取销售补货分析主表…")
@@ -201,6 +208,10 @@ def fetch(
         master = _fetch_products(client, raw_dir, log)
         raw_orders = _fetch_orders(client, rows, top, master, raw_dir, ruleset, log)
         raw_pending = fetch_pending(client, raw_dir, log)
+    history.log(
+        day_dir, history.FULL, rows=len(rows), total=total,
+        pending_orders=len((raw_pending or {}).get("orders") or []), replaced=archived,
+    )
     return RawData(
         raw_dir, rows, total, filter_, "biz.pfa.com live pull", arrivals, master, raw_orders, raw_pending
     )

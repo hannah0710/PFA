@@ -102,3 +102,14 @@ def test_export_of_the_current_list_only(client):
     assert book.sheetnames == ["Actions", "筛选条件", "Run Info"]
     assert book["Actions"].max_row - 1 == len(want)
     assert dict(book["筛选条件"].iter_rows(values_only=True))["仓库"] == "洛杉矶"
+
+
+def test_changing_the_external_list_keeps_the_old_one(client, tmp_path):
+    day_dir = tmp_path / "restock" / DAY
+    client.put("/api/restock/boss", json={"d": DAY, "text": BOSS})
+    client.put("/api/restock/boss", json={"d": DAY, "text": BOSS})  # unchanged: no new entry
+    client.put("/api/restock/boss", json={"d": DAY, "text": ""})
+    pulls = client.get("/api/restock/history").json()[0]["pulls"]
+    assert [(p["kind"], p["action"]) for p in pulls] == [("外部需求", "更新"), ("外部需求", "清除")]
+    kept = [p for p in (day_dir / "history").iterdir()]
+    assert len(kept) == 1 and (kept[0] / "boss.txt.gz").exists()
