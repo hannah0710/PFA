@@ -10,6 +10,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from pfa_tools.integrations.pfa.parse import day  # noqa: F401 (re-exported)
+
 
 class Line(BaseModel):
     """One item on an order (several rows for the same item are summed)."""
@@ -116,15 +118,6 @@ class Snapshot(BaseModel):
 
 
 # --- parsing helpers shared by the sources ----------------------------------------
-
-
-def day(value) -> Optional[date]:
-    """'2026-09-23T15:00:00.000+08:00' → 2026-09-23 (the portal's own day)."""
-    text = str(value or "")[:10]
-    try:
-        return date.fromisoformat(text)
-    except ValueError:
-        return None
 
 
 def split_order_no(number: str, external: str = "") -> tuple[str, str]:

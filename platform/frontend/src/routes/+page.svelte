@@ -20,9 +20,14 @@
 		<div class="card-title" style="font-size:24px">补货建议</div>
 		<p class="card-body">锁货、转电商仓、锁定库存释放、异地调拨，外部 adhoc 需求合并。</p>
 	</a>
+	<a class="card elev-sm" href="/transit">
+		<div class="card-kicker">物流</div>
+		<div class="card-title" style="font-size:24px">海运在途监控</div>
+		<p class="card-body">海上有哪些柜、哪天到、柜里有什么；每天到柜和卸柜压力；逾期、卡住、影响订单的异常。</p>
+	</a>
 	<div class="card" style="opacity:0.55">
 		<div class="card-kicker">规划中</div>
-		<div class="card-title" style="font-size:24px">生产单 / 海运柜</div>
+		<div class="card-title" style="font-size:24px">生产单</div>
 		<p class="card-body">以后加在这里。</p>
 	</div>
 </div>

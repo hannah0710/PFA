@@ -3,6 +3,9 @@
 CORP_MT = "2345d5ab-e63f-40e0-bf07-a5c44222754d"  # MY TRADING INC
 CORP_MS = "06e4ce82-933e-490b-bd60-8598f8f27cd0"  # MY SALES LLC
 CORP_NY = "81d27679-7c48-4bef-8166-65f09f1ca0f5"
+#: Pfa Technology LLC — ships the overseas containers; transport orders are
+#: listed under it (the default corp lists none of type Overseas).
+CORP_PFA = "fc09dfd9-e642-4e53-96a5-a069308bcd07"
 
 WAREHOUSE_VERNON = "e3632a02-9005-47e8-bced-6226d2b55905"  # Vernon 2640, MT's only warehouse
 

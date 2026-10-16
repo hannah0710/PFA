@@ -101,6 +101,10 @@ class PfaClient:
     def get(self, url: str, **params) -> Any:
         return self._request("GET", url, params=params or None)
 
+    def post(self, url: str, **data) -> Any:
+        """A form POST, the way the portal's httpClient.post sends {id: …}."""
+        return self._request("POST", url, data=data or None)
+
     # --- paged reports --------------------------------------------------------
 
     def model(self, url: str, **params) -> dict:

@@ -1,8 +1,9 @@
 import sys
 from pathlib import Path
 
-# helpers.py sits next to the tests that import it.
+# helpers.py / transit_helpers.py sit next to the tests that import them.
 sys.path.insert(0, str(Path(__file__).parent / "fulfillment"))
+sys.path.insert(0, str(Path(__file__).parent / "transit"))
 
 
 def pytest_configure(config):

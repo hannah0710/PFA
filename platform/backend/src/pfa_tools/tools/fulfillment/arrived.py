@@ -20,17 +20,11 @@ from datetime import date
 from typing import Optional
 
 from pfa_tools.core.config import tool_dir
+from pfa_tools.integrations.pfa.parse import CONTAINER as _CONTAINER
+from pfa_tools.integrations.pfa.parse import loading_key  # noqa: F401 (re-exported)
 
-_CONTAINER = re.compile(r"\b([A-Z]{4}\d{7})\b")
-_LOADING = re.compile(r"(?<![A-Z0-9])((?:20)?\d{2}\s*年?\s*)?([A-Z][A-Z]*)\s*-\s*(\d+)\b")
 _DATE_YMD = re.compile(r"(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})")
 _DATE_MD = re.compile(r"(?<![\d-])(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?![\d-])")
-
-
-def loading_key(text: str) -> str:
-    """'2026United-155', 'United-155', '2026年MT-171', '26MT-171' → 'UNITED-155' / 'MT-171'."""
-    m = _LOADING.search(str(text or "").upper())
-    return f"{m.group(2)}-{int(m.group(3))}" if m else ""
 
 
 @dataclass
