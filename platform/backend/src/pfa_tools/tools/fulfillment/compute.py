@@ -21,6 +21,7 @@ STATE_ZH = {
     containers_mod.LINE_NOT_ARRIVED: "柜子未到",
     containers_mod.LINE_SHORT_LOCKED: "锁定数量不足",
     containers_mod.LINE_NO_LOCK: "没有锁在途",
+    containers_mod.LINE_BY_ITEM: "已到柜（按货号，需锁货）",
 }
 STATUS_ZH = {READY: "已到柜，可整单履约", PARTIAL: "部分已到，仍在等其他柜", WAITING: "所需柜子都未到"}
 
@@ -39,6 +40,7 @@ def _order(o: Order, as_of: date, settings: Settings, tier: str = "") -> dict:
         "rep": o.rep, "corp": o.external_corp or o.corp, "po_number": o.po_number,
         "pieces": o.quantity, "pallets": o.pallets, "amount": o.amount,
         "arrival_status": o.arrival_status, "note": o.note, "tier": tier,
+        "order_status": o.status or "Confirmed", "wait_audit": o.wait_audit,
         "line": pickup_mod.order_line(o, as_of),
     }
 
@@ -61,7 +63,7 @@ def compute(
     stale_before = date.fromordinal(as_of.toordinal() - settings.stale_eta_days)
     matched = containers_mod.match(
         orders, classified, snapshot.container_locks, snapshot.incoming, arrived, as_of, stale_before,
-        settings.eta_grace_days,
+        settings.eta_grace_days, snapshot.transit,
     )
     rows = pickup_mod.plan(orders, matched, settings, as_of)
 
@@ -73,6 +75,8 @@ def compute(
             continue
         item = _order(o, as_of, settings, tier)
         item["needs_lock"] = tier == B
+        # A Wait Auditing order can only be locked once it's confirmed.
+        item["lock_note"] = "需确认后再锁货" if o.wait_audit and tier == B else ""
         # B: the lines to lock from unlocked stock first.
         item["to_lock"] = [
             {"item": s.item, "name": names.get(s.item, ""), "quantity": s.quantity,
@@ -97,9 +101,18 @@ def compute(
             "earliest_ship": _d(r.earliest_ship), "earliest_big_cancel": _d(r.earliest_big_cancel),
             "new_ready": r.new_ready, "new_ready_count": len(r.new_ready), "cumulative": r.cumulative,
             "past_cancel": r.past_cancel,
-            "order_lines": [pickup_mod.order_line(by_no[n], as_of) for n in r.orders],
+            "order_lines": [
+                pickup_mod.order_line(by_no[n], as_of)
+                + (" 【按货号匹配，需锁货】" if (n, r.key) in matched.by_item else "")
+                for n in r.orders
+            ],
             "waiting_orders": r.waiting_orders,
             "contents": contents.get(r.key, []),
+            # What's in a container nobody waits on — why it isn't urgent.
+            "contents_text": "；".join(
+                f"{c['item']} {c['quantity']:,.0f} 件" + (f" · 客户订单 {c['customer_order']}" if c.get("customer_order") else "")
+                for c in contents.get(r.key, [])[:3] if c.get("quantity")
+            ) + ("；…" if len(contents.get(r.key, [])) > 3 else ""),
         })
 
     # --- view 3: C orders, gaps and anomalies --------------------------------
@@ -118,10 +131,13 @@ def compute(
                 "containers": [matched.containers[k].label() for k in lm.containers],
                 "arrived": [matched.containers[k].label() for k in lm.arrived],
                 "stale": [matched.containers[k].label() for k in lm.stale],
+                "by_item": [
+                    {"container": matched.containers[k].label(), "pieces": q} for k, q in lm.by_item.items()
+                ],
                 "alternatives": [
                     {"container": a.container, "unlocked": a.unlocked, "eta": _d(a.eta)}
                     for a in containers_mod.alternatives(lm, matched, snapshot.incoming)
-                ] if lm.state != containers_mod.LINE_COVERED else [],
+                ] if lm.state not in containers_mod.COVERED else [],
             })
         c_orders.append(item)
     c_orders.sort(key=lambda x: (
@@ -162,6 +178,9 @@ def compute(
             "containers": sum(1 for r in rows if r.kind == pickup_mod.KIND_PICK),
             "past_cancel": sorted({n for r in rows for n in r.past_cancel}),
             "stale_locks": len(stale_locks),
+            "wait_audit": sum(1 for o in orders if o.wait_audit),
+            "wait_audit_by_item": len({n for n, _ in matched.by_item if by_no[n].wait_audit}),
+            "wait_audit_big_only": settings.wait_audit_big_customers_only,
         },
         "ready_now": ready_now,
         "pickup": pickup,
@@ -181,9 +200,22 @@ def _contents(snapshot: Snapshot, matched, names: dict, classified) -> dict[str,
     isn't, and how much is locked to this run's C orders."""
     out: dict[str, dict[str, dict]] = {}
     seen: set = set()
+    # The container's own lines (every SKU on it) when the pull has them.
+    listed: set = set()
+    for t in snapshot.transit:
+        key = containers_mod.container_key(t.container, t.loading_order)
+        if key not in matched.containers or not matched.containers[key].arrived or not t.lines:
+            continue
+        listed.add(key)
+        for l in t.lines:
+            out.setdefault(key, {})[l.product_id or l.item] = {
+                "item": l.item, "name": l.name or names.get(l.item, ""), "quantity": l.pieces,
+                "locked": l.locked, "unlocked": l.unlocked, "to_c_orders": 0.0,
+                "customer_order": l.customer_order,
+            }
     for row in snapshot.incoming:
         key = containers_mod.container_key(row.container, row.loading_order)
-        if key not in matched.containers or not matched.containers[key].arrived:
+        if key not in matched.containers or not matched.containers[key].arrived or key in listed:
             continue
         ident = (key, row.product_id, row.shipment)
         if ident in seen:  # rows repeat per shipment — count each once
@@ -206,6 +238,14 @@ def _contents(snapshot: Snapshot, matched, names: dict, classified) -> dict[str,
             "locked": None, "unlocked": None, "to_c_orders": 0.0,
         })
         entry["to_c_orders"] += lock.quantity
+    # Taken by item (unlocked stock this run's C orders would use).
+    for lm in matched.lines:
+        for key, q in lm.by_item.items():
+            entry = out.setdefault(key, {}).setdefault(lm.product_id or lm.item, {
+                "item": lm.item, "name": names.get(lm.item, ""), "quantity": None,
+                "locked": None, "unlocked": None, "to_c_orders": 0.0,
+            })
+            entry["to_c_orders"] += q
     return {k: sorted(v.values(), key=lambda e: e["item"]) for k, v in out.items()}
 
 

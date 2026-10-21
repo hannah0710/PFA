@@ -1,8 +1,13 @@
-"""Which confirmed orders this run looks at.
+"""Which orders this run looks at.
 
 In: ship date (expected date) no later than today + the window — overdue
 orders included. Out: the excluded customers (DC Temu, MY TRADING INC), and
 inter-company orders (customer MY SALES LLC) unless switched on.
+
+Wait Auditing orders (they lock nothing yet) come in too, marked, unless
+switched off — but not those more than `wait_audit_max_overdue_days` past
+their ship date (likely never confirmed), and, with the switch on, only big
+customers'.
 """
 
 from datetime import date, timedelta
@@ -16,6 +21,9 @@ OUT_NO_SHIP_DATE = "没有预计发货日"
 OUT_BEYOND_WINDOW = "超出窗口"
 OUT_EXCLUDED = "排除客户"
 OUT_INTERCOMP = "Inter-comp"
+OUT_NO_WAIT_AUDIT = "不含待审核"
+OUT_WAIT_AUDIT_OVERDUE = "待审核逾期太久"
+OUT_WAIT_AUDIT_NOT_BIG = "待审核非大客户"
 
 
 def _matches(order: Order, names: list[str]) -> bool:
@@ -41,6 +49,13 @@ def why_out(order: Order, as_of: date, settings: Settings, window_days: Optional
         return OUT_EXCLUDED
     if not settings.include_intercomp and _matches(order, settings.names("intercomp_customers")):
         return OUT_INTERCOMP
+    if order.wait_audit:
+        if not settings.include_wait_audit:
+            return OUT_NO_WAIT_AUDIT
+        if order.ship_date < as_of - timedelta(days=settings.wait_audit_max_overdue_days):
+            return OUT_WAIT_AUDIT_OVERDUE
+        if settings.wait_audit_big_customers_only and not is_big_customer(order.customer, settings):
+            return OUT_WAIT_AUDIT_NOT_BIG
     return None
 
 

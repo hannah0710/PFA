@@ -61,13 +61,15 @@ class PickupRow:
 
 
 def order_line(order: Order, as_of: date) -> str:
-    """'Ship 10/07 / Cancel 10/13 18024 @41811 Burlington Merchandising Corp'."""
+    """'Ship 10/07 / Cancel 10/13 18024 @41811 PO#7787168006 Burlington Merchandising Corp'."""
     ship = order.ship_date.strftime("%m/%d") if order.ship_date else "—"
     cancel = order.cancel_date.strftime("%m/%d") if order.cancel_date else "—"
     if order.cancel_date and order.cancel_date < as_of:
         cancel += " ⚠已过"
     agent = f" @{order.agent_no}" if order.agent_no else ""
-    return f"Ship {ship} / Cancel {cancel} {order.number}{agent} {order.customer}"
+    po = f" PO#{order.po_number}" if order.po_number else ""
+    pending = " 【待审核】" if order.wait_audit else ""
+    return f"Ship {ship} / Cancel {cancel} {order.number}{agent}{po} {order.customer}{pending}"
 
 
 def plan(orders: list[Order], matched: Matched, settings: Settings, as_of: date) -> list[PickupRow]:

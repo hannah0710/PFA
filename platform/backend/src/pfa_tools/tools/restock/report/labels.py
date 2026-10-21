@@ -157,6 +157,10 @@ def _lane_label(decision: Decision) -> str:
     return lane.label if lane else ""
 
 
+#: E-commerce stock sent back to wholesale (external requests only; boss.py).
+RETURN_TO_WHOLESALE = "RETURN_TO_WHOLESALE"
+
+
 #: Why R1/R2 found a real gap but produced no decision — the Attention sheet
 #: shows this next to the gap so a reader knows to chase procurement (nothing
 #: there at all, or not even one whole case of it — there is no minimum-size
@@ -216,6 +220,11 @@ def chinese_action(decision: Decision) -> str:
 
     A blank cell is visible and safe; a guessed label would be acted on.
     """
+    if decision.action == CROSS_REGION:
+        # A lane is named by its direction; an external request may give the
+        # source only as a region (美东), with no warehouse.
+        return _lane_label(decision)
+
     site = SITE_ZH.get(decision.from_warehouse or "")
     if not site:
         return ""
@@ -229,6 +238,9 @@ def chinese_action(decision: Decision) -> str:
 
     if decision.action == RELEASE_LOCK:
         return f"{site}{RELEASE_ZH}"
+
+    if decision.action == RETURN_TO_WHOLESALE:
+        return f"{site}电商仓退回批发仓"
 
     if decision.action == CROSS_REGION:
         return _lane_label(decision)

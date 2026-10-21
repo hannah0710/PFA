@@ -233,3 +233,79 @@ def test_a_misspelt_warehouse_is_still_read():
 
 def test_an_unrelated_word_is_not_taken_for_a_warehouse():
     assert boss.parse("Hello仓期货\n24052 240PC").errors  # too far from any warehouse name
+
+
+def test_cross_region_headers_are_read():
+    parsed = boss.parse(
+        "美西调美东\n89156 240PC\n\n美东调美西\n24052 120PC\n\nEthel调美西\n24053 48PC\n\n洛杉矶仓调拨到美东\n30104 96PC"
+    )
+    assert parsed.errors == []
+    got = [(l.warehouse, l.to_region, l.kind) for l in parsed.lines]
+    assert got == [
+        ("CA", "NJ", boss.KIND_CROSS), ("NJ", "CA", boss.KIND_CROSS),
+        ("NJ(Ethel)", "CA", boss.KIND_CROSS), ("CA", "NJ", boss.KIND_CROSS),
+    ]
+
+
+def test_ecommerce_transfer_headers_are_not_taken_for_cross_region():
+    for header in ("洛杉矶锁定库存转电商仓", "Ethel仓锁定库存调拨电商仓", "Heller仓转电商", "Ethel调拨电商仓"):
+        assert boss.parse(f"{header}\n24052 720PC").lines[0].kind == boss.KIND_TRANSFER, header
+
+
+def test_a_written_region_replaces_the_systems_cross_transfer_from_either_warehouse():
+    from pfa_tools.tools.restock.report.labels import chinese_action
+
+    products = [product("24052-A", "a")]
+    system = [Decision(sku="24052-A", product_id="a", action="CROSS_REGION_TRANSFER", from_warehouse="NJ(Heller)",
+                       to_warehouse="CA", quantity=240, quantity_cases=10, priority="P1")]
+    merged = boss.merge(system, boss.parse("美东调美西\n24052 480PC"), products)
+    assert len(merged) == 1
+    d = merged[0]
+    assert (d.source, d.quantity, d.system_quantity, d.to_warehouse) == ("外部修改", 480, 240, "CA")
+    assert chinese_action(d) == "美东调美西"
+
+
+def test_a_code_with_letters_then_a_hyphen_parses():
+    parsed = boss.parse("Ethel仓现货\nST-30203 160PC\nOL87121 1200PC\n60393-4-COLOR_MIXING 48PC\n24051-12 600PC")
+    assert parsed.errors == []
+    assert [l.base for l in parsed.lines] == ["ST-30203", "OL87121", "60393-4-COLOR_MIXING", "24051-12"]
+
+
+def test_the_10_15_list_parses_with_returns_and_remarks():
+    text = (Path(__file__).parent / "fixtures" / "boss_2026-10-15.txt").read_text()
+    parsed = boss.parse(text)
+    assert parsed.errors == []
+    ret = [l for l in parsed.lines if l.kind == boss.KIND_RETURN]
+    assert [(l.base, l.warehouse, l.quantity) for l in ret] == [("69302", "NJ(Heller)", 9600)]
+    remarks = [(l.base, l.warehouse, l.remark) for l in parsed.lines if l.remark]
+    assert remarks == [("87119", "NJ(Ethel)", "释放后立即锁定客户订单"), ("87119", "NJ(Heller)", "释放后立即锁定客户订单")]
+    assert sum(l.urgent for l in parsed.lines) == 6
+
+
+def test_what_follows_the_quantity():
+    t = boss._tail
+    assert t("") == (False, None, "")
+    assert t("（期货）") == (False, "期货", "")
+    assert t("(期货）‼️") == (True, "期货", "")
+    assert t("‼️") == (True, None, "")
+    assert t("（释放后立即锁定客户订单）") == (False, None, "释放后立即锁定客户订单")
+    assert t(" 给 Burlington 用 ‼️") == (True, None, "给 Burlington 用")
+    assert t("（期货）给客户") == (False, "期货", "给客户")
+
+
+def test_a_remark_goes_into_the_note():
+    d = boss.merge([], boss.parse("Ethel仓释放\n87119 2520PC（释放后立即锁定客户订单）"), [product("87119-A", "a")])[0]
+    assert d.note.startswith("外部备注：释放后立即锁定客户订单")
+
+
+def test_a_return_to_wholesale_drops_the_systems_transfer_there():
+    from pfa_tools.tools.restock.report.labels import chinese_action
+
+    products = [product("69302-A", "a")]
+    system = [decision("69302-A", "a", "REPLENISH_RETAIL", "NJ(Heller)", 480)]
+    merged = boss.merge(system, boss.parse("Heller电商仓库存退回Heller批发仓\n69302 9600PC"), products)
+    assert len(merged) == 1
+    d = merged[0]
+    assert (d.action, d.from_warehouse, d.to_warehouse, d.quantity) == ("RETURN_TO_WHOLESALE", "NJ(Heller)", "NJ(Heller)", 9600)
+    assert "与系统建议相反：锁定库存转电商仓" in d.note
+    assert chinese_action(d) == "Heller电商仓退回批发仓"

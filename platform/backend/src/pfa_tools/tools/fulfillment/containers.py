@@ -6,9 +6,19 @@ on has arrived and the locked quantity covers what it still lacks. When all
 its short lines are covered the order can ship whole once those containers
 are picked up.
 
+A short line locked on nothing (a Wait Auditing order, or a confirmed one
+nobody locked on a shipment) can still be covered by an arrived container
+that carries the product unlocked: by item. Lines are served confirmed
+orders first, then Wait Auditing ones, each by ship date; a container's
+unlocked pieces are used once (earliest arrival first), and a line is only
+served when the arrived containers can cover all of it. Such a line needs
+locking before it ships; its container counts as one the order depends on.
+
 Containers are matched on the loading order (2026MT-171, United-109) first —
 some MT containers have no container number in the system — and the
-container number second.
+container number second. They come from three places: the shipments short
+lines are locked on, the in-transit stock of short products, and every
+overseas container headed for the warehouse and not received yet.
 """
 
 from dataclasses import dataclass, field
@@ -16,8 +26,8 @@ from datetime import date, timedelta
 from typing import Optional
 
 from pfa_tools.tools.fulfillment.arrived import ArrivedList, loading_key
-from pfa_tools.tools.fulfillment.classify import C, Classified
-from pfa_tools.tools.fulfillment.models import ContainerLock, Incoming, Order
+from pfa_tools.tools.fulfillment.classify import C, Classified, hand_out_order
+from pfa_tools.tools.fulfillment.models import ContainerLock, Incoming, Order, TransitContainer
 
 READY = "ready"  # ① every container it needs has arrived
 PARTIAL = "partial"  # ② some lines covered, still waiting on other containers
@@ -27,6 +37,10 @@ LINE_COVERED = "covered"
 LINE_NOT_ARRIVED = "not_arrived"
 LINE_SHORT_LOCKED = "short_locked"  # all arrived, but locked less than it lacks
 LINE_NO_LOCK = "no_lock"  # not locked on any shipment
+LINE_BY_ITEM = "by_item"  # not locked, but an arrived container has it unlocked
+
+#: Line states that count as covered once their containers are picked up.
+COVERED = {LINE_COVERED, LINE_BY_ITEM}
 
 
 @dataclass
@@ -61,6 +75,8 @@ class LineMatch:
     containers: list[str] = field(default_factory=list)  # keys this line is locked on
     arrived: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)  # locked on an abnormal old record
+    #: By item: container key → pieces taken from its unlocked stock.
+    by_item: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -71,6 +87,8 @@ class Matched:
     needs: dict[str, set] = field(default_factory=dict)  # C order → container keys it waits on
     mode: str = "eta"  # eta | list
     unmatched_entries: list = field(default_factory=list)  # pasted lines matching no known container
+    #: (order, container key) pairs that depend on the container by item.
+    by_item: set = field(default_factory=set)
 
     def lines_of(self, order: str) -> list[LineMatch]:
         return [l for l in self.lines if l.order == order]
@@ -83,6 +101,7 @@ def build_containers(
     as_of: date,
     stale_before: Optional[date] = None,
     grace_days: int = 0,
+    transit: list[TransitContainer] = (),
 ) -> tuple[dict[str, Container], list]:
     """Every container the pull mentions, and whether it counts as arrived.
     Without a pasted list: ETA passed or within `grace_days` from today (the
@@ -105,6 +124,8 @@ def build_containers(
         add(lock.container, lock.loading_order, lock.eta, lock.status)
     for row in incoming:
         add(row.container, row.loading_order, row.eta)
+    for t in transit:
+        add(t.container, t.loading_order, t.eta, t.status)
 
     unmatched = []
     if arrived:
@@ -143,19 +164,18 @@ def match(
     as_of: date,
     stale_before: Optional[date] = None,
     grace_days: int = 0,
+    transit: list[TransitContainer] = (),
 ) -> Matched:
-    containers, unmatched = build_containers(locks, incoming, arrived, as_of, stale_before, grace_days)
+    containers, unmatched = build_containers(locks, incoming, arrived, as_of, stale_before, grace_days, transit)
     out = Matched(containers=containers, mode="list" if arrived else "eta", unmatched_entries=unmatched)
 
     by_line: dict[tuple[str, str], list[ContainerLock]] = {}
     for lock in locks:
         by_line.setdefault((lock.order_number, lock.item), []).append(lock)
 
-    for order in orders:
-        if classified.tier.get(order.number) != C:
-            continue
-        needs: set = set()
-        states = []
+    # 1. by lock: the shipments each short line is locked on.
+    c_orders = [o for o in orders if classified.tier.get(o.number) == C]
+    for order in c_orders:
         for state in classified.short_lines(order.number):
             held = by_line.get((order.number, state.item), [])
             keys = []
@@ -182,15 +202,77 @@ def match(
                 remaining=state.remaining, locked=locked, state=verdict,
                 containers=keys, arrived=arrived_keys, stale=stale,
             ))
-            states.append((verdict, arrived_keys))
-            needs.update(keys)
-        out.needs[order.number] = needs
-        if states and all(v == LINE_COVERED for v, _ in states):
+
+    # 2. by item: lines locked on nothing, from arrived containers' unlocked stock.
+    supply = _unlocked_supply(containers, incoming, transit)
+    rank = {o.number: i for i, o in enumerate(sorted(c_orders, key=hand_out_order))}
+    loose = sorted(
+        (l for l in out.lines if l.state == LINE_NO_LOCK and l.remaining > 0),
+        key=lambda l: (rank.get(l.order, 0), l.item),
+    )
+    for line in loose:
+        offers = [
+            (k, have) for k, have in supply.get(line.product_id, {}).items()
+            if have > 0 and containers[k].arrived
+        ] or [
+            (k, have) for k, have in supply.get(f"#{line.item.upper()}", {}).items()
+            if have > 0 and containers[k].arrived
+        ]
+        if sum(have for _, have in offers) < line.remaining:
+            continue  # the arrived containers can't cover it: leave it short
+        offers.sort(key=lambda kv: (containers[kv[0]].arrived_on or containers[kv[0]].eta or date.max, kv[0]))
+        need = line.remaining
+        pool = supply.get(line.product_id) if line.product_id in supply else supply[f"#{line.item.upper()}"]
+        for key, have in offers:
+            if need <= 0:
+                break
+            take = min(have, need)
+            pool[key] -= take
+            need -= take
+            line.by_item[key] = take
+        line.state = LINE_BY_ITEM
+        line.containers = list(line.by_item)
+        line.arrived = list(line.by_item)
+        out.by_item.update((line.order, k) for k in line.by_item)
+
+    # 3. per order: what it waits on, and whether it's complete.
+    for order in c_orders:
+        mine = out.lines_of(order.number)
+        out.needs[order.number] = {k for l in mine for k in l.containers}
+        if mine and all(l.state in COVERED for l in mine):
             out.status[order.number] = READY
-        elif any(v == LINE_COVERED or arrived_keys for v, arrived_keys in states):
+        elif any(l.state in COVERED or l.arrived for l in mine):
             out.status[order.number] = PARTIAL
         else:
             out.status[order.number] = WAITING
+    return out
+
+
+def _unlocked_supply(
+    containers: dict[str, Container], incoming: list[Incoming], transit: list[TransitContainer]
+) -> dict[str, dict[str, float]]:
+    """{product id (or "#ITEM"): {container key: unlocked pieces}}.
+
+    The container's own lines (transport order) when the pull has them,
+    else the product's in-transit stock rows (one per shipment, repeated
+    per container — the largest is kept)."""
+    out: dict[str, dict[str, float]] = {}
+    from_transit: set = set()
+    for t in transit:
+        key = container_key(t.container, t.loading_order)
+        if key not in containers:
+            continue
+        for l in t.lines:
+            for ident in filter(None, (l.product_id, f"#{l.item.upper()}" if l.item else "")):
+                out.setdefault(ident, {})
+                out[ident][key] = out[ident].get(key, 0.0) + l.unlocked
+                from_transit.add((ident, key))
+    for row in incoming:
+        key = container_key(row.container, row.loading_order)
+        if key not in containers or (row.product_id, key) in from_transit:
+            continue
+        cur = out.setdefault(row.product_id, {})
+        cur[key] = max(cur.get(key, 0.0), row.unlocked)
     return out
 
 

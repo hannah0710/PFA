@@ -229,6 +229,12 @@ def test_past_cancel_dates_are_flagged():
     assert pickup.order_line(o, AS_OF) == "Ship 10/09 / Cancel 09/21 ⚠已过 43806 Dwise Inc"
 
 
+def test_order_line_shows_po_number():
+    o = _c_order("18024", D(2026, 10, 7), customer="Burlington", cancel=D(2026, 10, 13))
+    o.agent_no, o.po_number = "41811", "7787168006"
+    assert pickup.order_line(o, AS_OF) == "Ship 10/07 / Cancel 10/13 18024 @41811 PO#7787168006 Burlington"
+
+
 # --- whole result -----------------------------------------------------------------
 
 

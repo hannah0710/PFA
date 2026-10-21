@@ -1,0 +1,16 @@
+﻿sku,brand,unit,name,smeRevenue,smeAvgPrice,pfaPrice,4sgmItem,4sgmListing,4sgmDealPrice,basis,pfaVs4sgm,smeVs4sgm,match
+DBW1FTC,Dove,进口日化,Dove Body Wash 1L 33.8oz Fresh Touch Cucumber,82245,5.309,4.763,22941,Dove Cool Moisture Body Wash 500ml Cucumber,1.85,每毫升,0.287,0.435,同品牌，规格不同
+DBW1DN,Dove,进口日化,Dove Body Wash 1L 33.8oz Deeply Nourishing,66086,5.395,4.768,22941,Dove Cool Moisture Body Wash 500ml Cucumber,1.85,每毫升,0.289,0.458,同品牌，款式规格不同
+DBW550PL,Dove,进口日化,Dove Body Wash 550ml Pump Go Fresh Revive,99023,3.327,3.894,22941,Dove Cool Moisture Body Wash 500ml Cucumber,1.85,每毫升,0.914,0.635,同品牌，款式不同（我们是按压瓶）
+TD500L,Tide,进口日化,Tide Powder 500g Lemon,38631,1.146,1.056,44697,Tide Detergent 508g,1.35,每克,-0.205,-0.138,同款
+TDPD42R,Tide,本土日化,Tide Laundry Pods 42Count Original,36938,10.967,11.496,30835,Tide PODS Ultra Oxi 12 Pack,4.65,每颗,-0.294,-0.326,同品牌，包装数不同
+L250CM-24,Listerine,进口日化,Listerine 250ml Cool Mint,42858,1.623,1.619,23891,Listerine Cool Mint 250ml,1.85,每瓶,-0.125,-0.123,同款
+PAN-AA4,Panasonic,本土百货,Panasonic Battery HD AA 4PK,132828,0.634,0.7,66256,Panasonic AA Battery 4-Pack,0.79,每包,-0.114,-0.197,同款
+PAN-AAA4,Panasonic,本土百货,Panasonic Battery HD AAA 4PK,89550,0.635,0.685,78833,Panasonic AAA Battery 4-Pack,0.79,每包,-0.133,-0.196,同款
+AH16BS,Arm & hammer,本土百货,Arm & Hammer 16oz Baking Soda,119367,0.568,0.706,57283,Arm and Hammer Pure Baking Soda 16oz,1.25,每盒,-0.435,-0.546,同款
+LT1-BI,Little Trees,本土日化,Little Tree AF Black Ice,41676,0.579,0.604,65434,Little Trees Scented Air Freshener 1 Per Pack,0.79,每片,-0.235,-0.267,同款，香型混装
+ACN10W,Always,进口日化,Always Classic Normal 10 Wings (Orange),41754,1.538,1.764,19521,Always Classic 3D Protection Comfort Maxi Pads 10,1.85,每片,-0.047,-0.169,同品牌同包装数
+IS3OR,IRISH SPRING,本土日化,Irish Spring Bar Soap 3.75oz 3pk Original Clean,23617,1.72,1.686,64801,Irish Spring Aloe Mist / Icy Blast Bar Soap 3 Pack,1.9,每块,-0.113,-0.095,同品牌，香型不同
+HSS650-SS,head&shoulders,进口日化,Head & Shoulders Shampoo 650ml 22oz Smooth & Silky,29155,5.248,5.279,95239,Head and Shoulders Apple Fresh 8.45oz (250ml),2.25,每毫升,-0.098,-0.103,同品牌，规格不同
+SUA64FF,Suavitel,本土日化,Suavitel Fabric Softener 64oz Field Flower,21150,3.476,3.487,23781,Suavitel Complete Fabric Conditioner 10.5oz,0.89,每盎司,-0.357,-0.359,同品牌，规格差 6 倍，仅粗略参考
+OB1,Oral-B,进口日化,Oral-B Toothbrush Shiny Clean w/ Cover Soft,22248,0.327,0.402,86162,Oral-B Shiny Clean 3-in-1 Soft Toothbrush,0.59,每支,-0.318,-0.446,同款

@@ -49,6 +49,7 @@ TABS = [
     ("lock", "锁货", "LOCK_STOCK"),
     ("release", "锁定库存释放", "RELEASE_LOCK"),
     ("cross", "异地调拨", "CROSS_REGION_TRANSFER"),
+    ("return", "电商仓退回批发仓", "RETURN_TO_WHOLESALE"),
 ]
 ACTION_TAB = {action: key for key, _, action in TABS}
 
@@ -155,6 +156,7 @@ def view(day: str) -> View:
             # External requests over the system's suggestions, then whatever
             # is already ordered and waiting approval comes off both.
             merged = boss.merge(result.before_pending, parsed, result.ranked, ranks, master=result.raw.master)
+            merged, _ = result.cleared.drop(merged)  # external requests there get a note
             wholesale_of = dict(result.wholesale_of)
             for m in result.raw.master or []:
                 wholesale_of[f"boss:{str(m.get('number') or '').strip().upper()}"] = m.get("id") or ""

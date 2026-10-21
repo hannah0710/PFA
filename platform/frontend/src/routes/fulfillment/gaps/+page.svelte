@@ -1,4 +1,5 @@
 <script lang="ts">
+	const COVERED = ['covered', 'by_item'];
 	import { ff, md, n } from '$lib/fulfillment/state.svelte';
 
 	let r = $derived(ff.result!);
@@ -22,17 +23,17 @@
 			</thead>
 			<tbody>
 				{#each gaps as o (o.number)}
-					{#each o.lines.filter((l) => l.state !== 'covered') as l, i}
+					{#each o.lines.filter((l) => !COVERED.includes(l.state)) as l, i}
 						<tr style="vertical-align:top">
 							{#if i === 0}
-								<td class="so" rowspan={o.lines.filter((x) => x.state !== 'covered').length}>
-									{o.number}{#if o.agent_no}<div class="text-muted small">@{o.agent_no}</div>{/if}
+								<td class="so" rowspan={o.lines.filter((x) => !COVERED.includes(x.state)).length}>
+									{o.number}{#if o.agent_no}<div class="text-muted small">@{o.agent_no}</div>{/if}{#if o.po_number}<div class="text-muted small nowrap">PO#{o.po_number}</div>{/if}
 								</td>
-								<td class="nowrap" rowspan={o.lines.filter((x) => x.state !== 'covered').length}>
+								<td class="nowrap" rowspan={o.lines.filter((x) => !COVERED.includes(x.state)).length}>
 									{md(o.ship_date)}{#if o.overdue_days}<div class="red small">逾期 {o.overdue_days} 天</div>{/if}
 								</td>
-								<td rowspan={o.lines.filter((x) => x.state !== 'covered').length}>{o.customer}</td>
-								<td class="small" rowspan={o.lines.filter((x) => x.state !== 'covered').length}>
+								<td rowspan={o.lines.filter((x) => !COVERED.includes(x.state)).length}>{o.customer}{#if o.wait_audit} <span class="tag tag-neutral">待审核</span>{/if}</td>
+								<td class="small" rowspan={o.lines.filter((x) => !COVERED.includes(x.state)).length}>
 									<span class="tag {o.status === 'partial' ? 'tag-amber' : 'tag-neutral'}" style="white-space:nowrap" title={o.status_zh}>{o.status === 'partial' ? '部分已到' : '柜都未到'}</span>
 								</td>
 							{/if}
