@@ -49,7 +49,7 @@
 		<table class="table" style="min-width:860px">
 			<thead>
 				<tr>
-					<th>SO#</th><th class="nowrap">Agent No.</th><th>分类</th><th>Ship Date</th><th>Cancel Date</th><th>客户</th><th>销售</th>
+					<th>SO#</th><th class="nowrap">Agent No.</th><th>PO#</th><th>分类</th><th>Ship Date</th><th>Cancel Date</th><th>客户</th><th>销售</th>
 					<th class="num">件数</th><th class="num">托盘</th>
 				</tr>
 			</thead>
@@ -58,8 +58,10 @@
 					<tr onclick={() => (open = open === o.number ? null : o.number)} style:cursor={o.needs_lock ? 'pointer' : 'default'}>
 						<td class="so">{o.number}</td>
 						<td class="nowrap">{o.agent_no ? `@${o.agent_no}` : ''}</td>
+						<td class="nowrap">{o.po_number}</td>
 						<td class="nowrap">
 							{#if o.needs_lock}<span class="tag tag-amber">B 需先补锁</span>{:else}<span class="tag tag-green">A</span>{/if}
+							{#if o.wait_audit}<span class="tag tag-neutral" title={o.lock_note}>待审核</span>{/if}
 						</td>
 						<td class="nowrap">{md(o.ship_date)}{#if o.overdue_days}<span class="red small"> 逾期 {o.overdue_days} 天</span>{/if}</td>
 						<td class="nowrap" class:red={o.past_cancel}>{md(o.cancel_date)}{o.past_cancel ? ' 已过' : ''}</td>
@@ -70,7 +72,7 @@
 					</tr>
 					{#if open === o.number && o.to_lock.length}
 						<tr class="expand">
-							<td colspan="9">
+							<td colspan="10">
 								<div class="small" style="margin-bottom:4px">要补锁的行（从未锁现货）：</div>
 								<table class="table small">
 									<thead><tr><th>Item</th><th>品名</th><th class="num">订单数量</th><th class="num">已锁现货</th><th class="num">需补锁</th></tr></thead>

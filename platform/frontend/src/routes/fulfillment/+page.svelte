@@ -30,7 +30,9 @@
 	<div class="card elev-sm">
 		<div class="card-kicker">范围内订单</div>
 		<div class="card-title">{s.orders}</div>
-		<p class="card-body">Confirmed，Ship Date ≤ 今天 + {r.window_days} 天{#if excluded.length}；未计 {excluded.map(([k, v]) => `${k} ${v}`).join('、')}{/if}</p>
+		<p class="card-body">
+			Confirmed{#if s.wait_audit} + 待审核 {s.wait_audit} 张{s.wait_audit_big_only ? '（只算大客户）' : ''}{/if}，Ship Date ≤ 今天 + {r.window_days} 天{#if excluded.length}；未计 {excluded.map(([k, v]) => `${k} ${v}`).join('、')}{/if}
+		</p>
 	</div>
 </div>
 

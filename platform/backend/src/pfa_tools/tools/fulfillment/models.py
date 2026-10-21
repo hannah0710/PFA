@@ -57,11 +57,18 @@ class Order(BaseModel):
     #: Arrival"); matched "every line locked on hand" on 227 and 271 orders.
     arrival_status: str = ""
     note: str = ""
+    #: The order's own status: "Confirmed" or "Wait Auditing" ("" in old pulls,
+    #: which only ever held confirmed orders).
+    status: str = ""
     lines: list[Line] = Field(default_factory=list)
 
     @property
     def quantity(self) -> float:
         return sum(l.quantity for l in self.lines)
+
+    @property
+    def wait_audit(self) -> bool:
+        return self.status.strip().lower().replace(" ", "") == "waitauditing"
 
 
 class ContainerLock(BaseModel):
@@ -97,6 +104,33 @@ class Incoming(BaseModel):
         return max(0.0, self.quantity - self.quantity_locked)
 
 
+class TransitLine(BaseModel):
+    """One SKU on an overseas container (TransportOrderSubSelect)."""
+
+    product_id: str = ""
+    item: str = ""
+    name: str = ""
+    pieces: float = 0
+    locked: float = 0  # pieces customer orders have locked on it
+    customer_order: str = ""  # the customer order it was bought for, if any
+
+    @property
+    def unlocked(self) -> float:
+        return max(0.0, self.pieces - self.locked)
+
+
+class TransitContainer(BaseModel):
+    """An overseas container headed for the warehouse, not received yet."""
+
+    id: str = ""
+    shipment: str = ""  # 运输单号, CQ…
+    container: str = ""
+    loading_order: str = ""  # 装柜单号
+    eta: Optional[date] = None
+    status: str = ""
+    lines: list[TransitLine] = Field(default_factory=list)
+
+
 class Snapshot(BaseModel):
     pulled_at: datetime
     warehouse: str
@@ -112,6 +146,9 @@ class Snapshot(BaseModel):
     confirmed_numbers: list[str] = Field(default_factory=list)
     container_locks: list[ContainerLock] = Field(default_factory=list)
     incoming: list[Incoming] = Field(default_factory=list)
+    #: Every overseas container headed here and not received yet, whether or
+    #: not an order is locked on it (empty in pulls from before 2026-10-19).
+    transit: list[TransitContainer] = Field(default_factory=list)
     requests: int = 0
     #: Parts of the pull that failed without failing it (shown on the pages).
     warnings: list[str] = Field(default_factory=list)

@@ -22,11 +22,14 @@ export interface OrderView {
 	note: string;
 	tier: string;
 	line: string;
+	order_status: string;
+	wait_audit: boolean;
 }
 
 export interface ReadyOrder extends OrderView {
 	needs_lock: boolean;
 	to_lock: { item: string; name: string; quantity: number; lock_on_hand: number; from_free: number }[];
+	lock_note: string;
 }
 
 export interface ContentRow {
@@ -59,6 +62,7 @@ export interface PickupRow {
 	order_lines: string[];
 	waiting_orders: string[];
 	contents: ContentRow[];
+	contents_text: string;
 }
 
 export interface GapLine {
@@ -72,6 +76,7 @@ export interface GapLine {
 	arrived: string[];
 	stale: string[];
 	alternatives: { container: string; unlocked: number; eta: string | null }[];
+	by_item: { container: string; pieces: number }[];
 }
 
 export interface COrder extends OrderView {
@@ -107,6 +112,9 @@ export interface Result {
 		containers: number;
 		past_cancel: string[];
 		stale_locks: number;
+		wait_audit: number;
+		wait_audit_by_item: number;
+		wait_audit_big_only: boolean;
 	};
 	ready_now: ReadyOrder[];
 	pickup: PickupRow[];

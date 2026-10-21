@@ -24,10 +24,11 @@ from datetime import date, datetime, timedelta
 from typing import Callable, Optional
 
 from pfa_tools.integrations.pfa import endpoints as ep
+from pfa_tools.integrations.pfa import transport
 from pfa_tools.integrations.pfa.client import PfaApiError, PfaClient
 from pfa_tools.integrations.pfa.ids import WAREHOUSES
 from pfa_tools.tools.fulfillment.models import (
-    ContainerLock, Incoming, Line, Order, Snapshot, day, split_order_no,
+    ContainerLock, Incoming, Line, Order, Snapshot, TransitContainer, TransitLine, day, split_order_no,
 )
 
 Progress = Callable[[str, int, int], None]
@@ -61,8 +62,15 @@ def fetch(
     horizon_days: int = 30,
     as_of: Optional[date] = None,
     progress: Progress = _noop,
+    wait_audit_overdue_days: Optional[int] = 14,
+    transit_eta_days: int = 7,
 ) -> dict:
-    """The raw API responses for one warehouse (see build() for the shape)."""
+    """The raw API responses for one warehouse (see build() for the shape).
+
+    `wait_audit_overdue_days`: also read Wait Auditing orders whose ship date
+    is no more than this many days past (None: none at all).
+    `transit_eta_days`: open the lines of containers whose ETA is no later
+    than today + this many days — those that can count as arrived."""
     warehouse_id, corp_id = WAREHOUSES[warehouse]
     as_of = as_of or date.today()
     pulled_at = datetime.now().astimezone()
@@ -77,6 +85,20 @@ def fetch(
         ship = day(row.get("expectedDate"))
         if row.get("id") and (ship is None or ship <= horizon):
             order_ids.setdefault(row["id"], str(row.get("number") or ""))
+
+    # 1b. Wait Auditing orders at the warehouse — they lock nothing yet, but
+    # the same list shows them. Only those not long overdue.
+    wait_rows: list[dict] = []
+    if wait_audit_overdue_days is not None:
+        progress("待审核订单", 0, 0)
+        wait_rows = client.paged(
+            ep.ORDER_LOCK_PAGED, {**base, "statuses": [ep.ORDER_WAIT_AUDITING]}, sort="createTime", order="desc"
+        )
+        since = as_of - timedelta(days=wait_audit_overdue_days)
+        for row in wait_rows:
+            ship = day(row.get("expectedDate"))
+            if row.get("id") and ship is not None and since <= ship <= horizon:
+                order_ids.setdefault(row["id"], str(row.get("number") or ""))
 
     # 2. each order's header and lines
     ids = list(order_ids)
@@ -103,7 +125,8 @@ def fetch(
     raw = {
         "version": 1, "pulled_at": pulled_at.isoformat(), "as_of": as_of.isoformat(),
         "warehouse": warehouse, "warehouse_id": warehouse_id, "corp_id": corp_id,
-        "horizon_days": horizon_days, "lock_rows": lock_rows, "details": details_by_id,
+        "horizon_days": horizon_days, "lock_rows": lock_rows, "wait_audit_rows": wait_rows,
+        "details": details_by_id,
         "product_locks": locks_by_product,
     }
     snapshot = build(raw)
@@ -162,6 +185,26 @@ def fetch(
         if exc.is_auth_error:
             raise
         raw["warnings"].append(f"在途库存（StockExpected）没取到：{exc}")
+
+    # 6. every overseas container headed here and not received yet — also
+    # those no order is locked on (an order may still need what's in them).
+    raw["transit"] = []
+    raw["transit_subs"] = {}
+    try:
+        progress("发往本仓的在途柜", 0, 0)
+        rows = [
+            r for r in transport.list_overseas(client)
+            if transport.warehouse_of(r)[0] == warehouse_id or transport.warehouse_of(r)[1] == warehouse
+        ]
+        raw["transit"] = rows
+        until = as_of + timedelta(days=transit_eta_days)
+        near = [r["id"] for r in rows if r.get("id") and (day(r.get("deliveryDate")) or date.max) <= until]
+        subs = client.map(lambda tid: transport.lines(client, tid), near, lambda d, t: progress("在途柜明细", d, t))
+        raw["transit_subs"] = dict(zip(near, subs))
+    except PfaApiError as exc:
+        if exc.is_auth_error:
+            raise
+        raw["warnings"].append(f"发往本仓的在途柜（运输单）没取到：{exc}")
     raw["requests"] = client.requests
     return raw
 
@@ -208,6 +251,7 @@ def build(raw: dict) -> Snapshot:
             external_corp=o.get("externalCorpName") or "", po_number=o.get("poNumber") or "",
             amount=float(o.get("amount") or 0), pallets=float(o.get("pallets") or 0),
             arrival_status=o.get("arrivalStatusName") or "", note=o.get("bak") or "",
+            status=o.get("statusName") or "",
             lines=list(merged.values()),
         ))
 
@@ -238,13 +282,35 @@ def build(raw: dict) -> Snapshot:
                     shipment=r.get("transportOrderNumber") or "", overdue=str(kind) == str(ep.EXPECTED_OVERDUE),
                 ))
 
+    transit = []
+    subs = raw.get("transit_subs") or {}
+    for r in raw.get("transit") or []:
+        lines: dict[str, TransitLine] = {}
+        for x in subs.get(r.get("id")) or []:
+            pid = transport.product_id(x)
+            key = pid or str(x.get("number") or "")
+            line = lines.setdefault(key, TransitLine(
+                product_id=pid, item=str(x.get("number") or ""),
+                name=x.get("englishName") or x.get("name") or "",
+            ))
+            line.pieces += transport.num(x.get("quantityTotal"))
+            line.locked += transport.num(x.get("quantityLock"))
+            order = str(x.get("orderNumber") or "")
+            if order and order not in line.customer_order.split(", "):
+                line.customer_order = ", ".join(v for v in (line.customer_order, order) if v)
+        transit.append(TransitContainer(
+            id=r.get("id") or "", shipment=r.get("systemNumber") or "",
+            container=(r.get("containerNumber") or "").strip(), loading_order=r.get("orderNumber") or "",
+            eta=day(r.get("deliveryDate")), status=r.get("statusName") or "", lines=list(lines.values()),
+        ))
+
     pulled = datetime.fromisoformat(raw["pulled_at"]) if raw.get("pulled_at") else datetime.now().astimezone()
     return Snapshot(
         pulled_at=pulled, warehouse=raw.get("warehouse") or "", warehouse_id=warehouse_id, source="live",
         as_of=date.fromisoformat(raw["as_of"]) if raw.get("as_of") else pulled.date(),
         horizon_days=int(raw.get("horizon_days") or 30), orders=orders,
         confirmed_numbers=sorted({str(r.get("number") or "") for r in raw.get("lock_rows") or []} - {""}),
-        container_locks=container_locks, incoming=incoming, requests=int(raw.get("requests") or 0),
+        container_locks=container_locks, incoming=incoming, transit=transit, requests=int(raw.get("requests") or 0),
         warnings=list(raw.get("warnings") or []),
     )
 

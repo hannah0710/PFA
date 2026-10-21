@@ -21,7 +21,11 @@ def pull(warehouse: str, job: Optional[Job] = None, settings: Optional[Settings]
     horizon = max(settings.window_days, 30)
     try:
         with PfaClient(token, concurrency=settings.concurrency) as client:
-            raw = live.fetch(client, warehouse, horizon_days=horizon, progress=progress)
+            raw = live.fetch(
+                client, warehouse, horizon_days=horizon, progress=progress,
+                wait_audit_overdue_days=settings.wait_audit_max_overdue_days if settings.include_wait_audit else None,
+                transit_eta_days=settings.eta_grace_days,
+            )
     except PfaApiError as exc:
         if exc.is_auth_error:
             tokens.forget()

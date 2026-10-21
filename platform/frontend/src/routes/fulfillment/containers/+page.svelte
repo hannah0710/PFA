@@ -100,6 +100,7 @@
 							依赖它的订单还在等其他柜：{p.waiting_orders.join('、')}
 						{:else}
 							没有 C 类订单依赖，可最后提
+							{#if p.contents_text}<div class="text-muted">柜里：{p.contents_text}</div>{/if}
 						{/if}
 					</td>
 					<td class="num">{p.kind === 'pick' ? p.new_ready_count : ''}</td>

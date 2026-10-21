@@ -13,6 +13,9 @@ C order's lines therefore take free stock too, and what they still lack is
 the shortfall a container has to cover — exactly how the 10-08 run counted
 (A 75 / B 20 / C 176, and every C line's 仍缺).
 
+Wait Auditing orders come after every confirmed one: free stock goes to the
+confirmed orders first, what's left to the ones still waiting for approval.
+
 The order header's arrivalStatus ("Arrived") matched A on 227 and 271 orders;
 a disagreement is reported, not trusted either way.
 """
@@ -48,9 +51,9 @@ class Classified:
 
 
 def hand_out_order(order: Order) -> tuple:
-    """Free stock goes to the earliest ship date first; the same day, the
-    bigger order first."""
-    return (order.ship_date, -order.quantity, order.number)
+    """Confirmed orders before Wait Auditing ones; then the earliest ship
+    date first; the same day, the bigger order first."""
+    return (1 if order.wait_audit else 0, order.ship_date, -order.quantity, order.number)
 
 
 def classify(orders: list[Order]) -> Classified:

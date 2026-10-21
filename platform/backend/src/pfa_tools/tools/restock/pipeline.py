@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
-from pfa_tools.tools.restock import config, history, orders, pending, same_product, units, velocity
+from pfa_tools.tools.restock import clearance, config, history, orders, pending, same_product, units, velocity
 from pfa_tools.tools.restock.models import Decision, ProductRow
 from pfa_tools.tools.restock.products import attach as attach_master
 from pfa_tools.tools.restock.products import item_code, parse_products
@@ -374,6 +374,8 @@ class RunResult:
     before_pending: list[Decision] = field(default_factory=list)
     #: product_id → wholesale product id (what order lines are keyed on).
     wholesale_of: dict[str, str] = field(default_factory=dict)
+    #: Item + region pairs set to clearance (their system suggestions are gone).
+    cleared: clearance.Clearance = field(default_factory=clearance.Clearance)
 
     @property
     def priority_index(self):
@@ -455,7 +457,9 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
     # 货号 for every retail SKU, before same-product rows are merged.
     codes = {p.sku: item_code(p.sku, p.wholesale_number) for p in products}
     wholesale_of = {p.product_id: p.wholesale_product_id for p in products}
+    skus = products
     products, members_of, merge_problems = same_product.merge(products)
+    cleared = clearance.Clearance.of(skus, products)
     notes.extend(merge_problems)
     day_mode = velocity.apply(products, ruleset.thresholds)
     ranked = top_n(products, top)
@@ -509,6 +513,12 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
     decisions = same_product.split_decisions(
         decisions, members_of, lambda d: priority_for_decision(d, index)
     )
+    # Item + region set to clearance in the portal: no suggestions there.
+    decisions, cleared_dropped = cleared.drop(decisions)
+    if cleared_dropped:
+        notes.append(f"{cleared_dropped} 条建议的货号在该仓已设清仓，已去掉")
+    priorities = cleared.keep(priorities)
+    listing = cleared.keep(listing)
     # Suggestions already submitted as online orders still waiting approval.
     before_pending = decisions
     applied = pending.apply(decisions, raw.pending, wholesale_of)
@@ -528,6 +538,7 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
         + release.expected_hints(ranked, arrivals, ranks),
         fams,
     )
+    hints = cleared.keep(hints)
     return RunResult(
         settings=settings,
         raw=raw,
@@ -553,6 +564,7 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
         pending=applied,
         before_pending=before_pending,
         wholesale_of=wholesale_of,
+        cleared=cleared,
     )
 
 
