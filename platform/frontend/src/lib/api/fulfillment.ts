@@ -2,6 +2,17 @@ import { query, request } from './http';
 
 export type Sort = 'ship_date' | 'big_customer_cancel';
 
+export interface OrderItem {
+	item: string;
+	name: string;
+	quantity: number;
+	case_pack: number;
+	cases: number | null;
+	/** Ready orders only: locked on hand, and what B has to lock from free stock. */
+	lock_on_hand?: number;
+	from_free?: number;
+}
+
 export interface OrderView {
 	number: string;
 	agent_no: string;
@@ -24,6 +35,9 @@ export interface OrderView {
 	line: string;
 	order_status: string;
 	wait_audit: boolean;
+	items: OrderItem[];
+	cases: number;
+	cases_complete: boolean;
 }
 
 export interface ReadyOrder extends OrderView {
@@ -115,8 +129,10 @@ export interface Result {
 		wait_audit: number;
 		wait_audit_by_item: number;
 		wait_audit_big_only: boolean;
+		later_locked: number;
 	};
 	ready_now: ReadyOrder[];
+	later_locked: OrderView[];
 	pickup: PickupRow[];
 	c_orders: COrder[];
 	anomalies: {

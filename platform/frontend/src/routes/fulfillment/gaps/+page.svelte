@@ -100,7 +100,7 @@
 {#if r.diff.gone.length}
 	<div class="section">
 		<h2>上次拉取后消失的订单</h2>
-		<p class="text-muted small" style="margin:0 0 var(--space-2)">上次在窗口内、这次已不在 Confirmed 锁货里：可能已发货、被取消或删除。</p>
+		<p class="text-muted small" style="margin:0 0 var(--space-2)">上次在窗口内、这次已不在 Confirmed 或待审核里：可能已转 Preparing、已发货、被取消或删除。</p>
 		<div class="table-card table-wrap">
 			<table class="table">
 				<thead><tr><th>SO#</th><th>Ship Date</th><th>客户</th><th>销售</th></tr></thead>

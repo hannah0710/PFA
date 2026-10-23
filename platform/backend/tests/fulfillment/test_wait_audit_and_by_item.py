@@ -142,3 +142,16 @@ def test_a_pull_reads_order_status_and_the_containers_headed_here():
     t = snap.transit[0]
     assert (t.container, t.loading_order, str(t.eta)) == ("MSNU7307302", "2026MT-175", "2026-10-02")
     assert [(l.item, l.pieces, l.unlocked, l.customer_order) for l in t.lines] == [("DT-DC69304", 117720, 117720, "11317")]
+
+
+# --- diff ---------------------------------------------------------------------------
+
+
+def test_waiting_orders_still_waiting_are_not_gone():
+    prev = snapshot([order("1", AS_OF, [line("x", 1, lock=1)]), wa("2", AS_OF, []), wa("3", AS_OF, [])])
+    # 2 is still waiting (now past the waiting range, so not among the orders);
+    # 3 and 1 have left both lists.
+    cur = snapshot([], confirmed=[])
+    cur.wait_audit_numbers = ["2"]
+    r = compute(cur, Settings(), previous=prev)
+    assert [o["number"] for o in r["diff"]["gone"]] == ["1", "3"]
