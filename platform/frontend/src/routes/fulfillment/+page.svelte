@@ -46,6 +46,12 @@
 		<div class="banner ok">已到柜按粘贴的清单判断（{r.arrived.entries} 行，{r.arrived.count} 个柜）。</div>
 	{/if}
 
+	{#if s.later_locked}
+		<div class="banner">
+			另有 {s.later_locked} 张已确认订单 Ship Date 在窗口之后、但已全部锁足现货，见
+			<a href="/fulfillment/ready">现货可履约</a> 页底部「窗口外已锁足」。
+		</div>
+	{/if}
 	{#if s.past_cancel.length}
 		<div class="banner error">已过 Cancel Date 的订单：{s.past_cancel.join('、')}。发货前请先和客户确认。</div>
 	{/if}
@@ -56,7 +62,7 @@
 	{/if}
 	{#if r.diff.gone.length}
 		<div class="banner">
-			和上次拉取（{stamp(r.diff.previous)}）相比，{r.diff.gone.length} 张订单已不在 Confirmed 锁货里（已发、取消或删除）：
+			和上次拉取（{stamp(r.diff.previous)}）相比，{r.diff.gone.length} 张订单已不在 Confirmed 或待审核里（可能已转 Preparing、已发、取消或删除）：
 			{r.diff.gone.map((o) => o.number).join('、')}
 		</div>
 	{/if}

@@ -3,7 +3,7 @@
 The result is plain JSON-able dicts, the API's response as is.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 from pfa_tools.tools.fulfillment import arrived as arrived_mod
@@ -30,7 +30,21 @@ def _d(value: Optional[date]) -> Optional[str]:
     return value.isoformat() if value else None
 
 
+def _cases(quantity: float, case_pack: float) -> Optional[float]:
+    return round(quantity / case_pack, 2) if case_pack else None
+
+
+def _items(o: Order) -> list[dict]:
+    """The order's SKUs: pieces, case pack, cases (None when no case pack)."""
+    return [
+        {"item": l.item, "name": l.name, "quantity": l.quantity, "case_pack": l.case_pack,
+         "cases": _cases(l.quantity, l.case_pack)}
+        for l in o.lines
+    ]
+
+
 def _order(o: Order, as_of: date, settings: Settings, tier: str = "") -> dict:
+    items = _items(o)
     return {
         "number": o.number, "agent_no": o.agent_no, "id": o.id,
         "ship_date": _d(o.ship_date), "cancel_date": _d(o.cancel_date),
@@ -42,6 +56,10 @@ def _order(o: Order, as_of: date, settings: Settings, tier: str = "") -> dict:
         "arrival_status": o.arrival_status, "note": o.note, "tier": tier,
         "order_status": o.status or "Confirmed", "wait_audit": o.wait_audit,
         "line": pickup_mod.order_line(o, as_of),
+        "items": items,
+        "cases": round(sum(i["cases"] or 0 for i in items), 2),
+        #: False when a line has no case pack, so `cases` leaves it out.
+        "cases_complete": all(i["cases"] is not None for i in items),
     }
 
 
@@ -83,6 +101,10 @@ def compute(
              "lock_on_hand": s.lock_on_hand, "from_free": s.from_free}
             for (n, _), s in classified.lines.items() if n == o.number and s.from_free > 0
         ]
+        for i in item["items"]:
+            s = classified.lines.get((o.number, i["item"]))
+            i["lock_on_hand"] = s.lock_on_hand if s else 0.0
+            i["from_free"] = s.from_free if s else 0.0
         ready_now.append(item)
     ready_now.sort(key=lambda x: (
         0 if x["overdue_days"] else 1, x["ship_date"] or "9999",
@@ -153,6 +175,8 @@ def compute(
                 "shipment": lock.shipment, "status": lock.status,
             })
 
+    later_locked = [_order(o, as_of, settings, A) for o in _later_locked(snapshot, as_of, settings, window)]
+
     tiers = list(classified.tier.values())
     statuses = list(matched.status.values())
     return {
@@ -181,8 +205,10 @@ def compute(
             "wait_audit": sum(1 for o in orders if o.wait_audit),
             "wait_audit_by_item": len({n for n, _ in matched.by_item if by_no[n].wait_audit}),
             "wait_audit_big_only": settings.wait_audit_big_customers_only,
+            "later_locked": len(later_locked),
         },
         "ready_now": ready_now,
+        "later_locked": later_locked,
         "pickup": pickup,
         "c_orders": c_orders,
         "anomalies": {
@@ -193,6 +219,23 @@ def compute(
         },
         "diff": _diff(snapshot, previous, as_of, settings),
     }
+
+
+def _later_locked(snapshot: Snapshot, as_of: date, settings: Settings, window: int) -> list[Order]:
+    """Confirmed orders shipping after the window with every line locked on
+    hand: nothing to do for them yet, but they could ship now. Those in the
+    pull past this run's window, and those past the pull's own horizon."""
+    until = as_of + timedelta(days=window)
+    found = [
+        o for o in snapshot.orders
+        if scope.why_out(o, as_of, settings, window) == scope.OUT_BEYOND_WINDOW
+        and not o.wait_audit and o.lines and all(l.short == 0 for l in o.lines)
+    ] + [o for o in snapshot.later_locked if o.ship_date and o.ship_date > until]
+    # Same customer exclusions as the window's own orders.
+    return sorted(
+        (o for o in found if scope.why_out(o, as_of, settings, (o.ship_date - as_of).days) is None),
+        key=lambda o: (o.ship_date, o.number),
+    )
 
 
 def _contents(snapshot: Snapshot, matched, names: dict, classified) -> dict[str, list[dict]]:
@@ -250,12 +293,12 @@ def _contents(snapshot: Snapshot, matched, names: dict, classified) -> dict[str,
 
 
 def _diff(current: Snapshot, previous: Optional[Snapshot], as_of: date, settings: Settings) -> dict:
-    """Orders in the last pull's window that are no longer confirmed now —
-    shipped, cancelled, deleted or put back. Worth a look before acting on
-    an older list."""
+    """Orders in the last pull's window that are neither confirmed nor waiting
+    for approval now — shipped, preparing, cancelled or deleted. Worth a look
+    before acting on an older list."""
     if previous is None:
         return {"previous": None, "gone": [], "new": 0}
-    now = set(current.confirmed_numbers) or {o.number for o in current.orders}
+    now = set(current.confirmed_numbers) | set(current.wait_audit_numbers) | {o.number for o in current.orders}
     before = {o.number: o for o in previous.orders}
     gone = [
         _order(o, as_of, settings) for n, o in sorted(before.items()) if n not in now

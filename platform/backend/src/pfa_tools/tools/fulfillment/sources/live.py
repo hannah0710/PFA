@@ -17,6 +17,10 @@ DBB3FU did. So the pull starts from the orders:
    container carries and how much is still unlocked (for re-lock hints and
    the container contents view).
 
+Confirmed orders past the horizon whose step-1 rows show everything locked on
+hand also get OrderDetails (step 2b), so the pages can list them as "outside
+the window, already fully locked".
+
 About 1,000 requests for 270 orders, 6 at a time.
 """
 
@@ -109,6 +113,17 @@ def fetch(
     )
     details_by_id = dict(zip(ids, details))
 
+    # 2b. confirmed orders past the horizon that look fully locked on hand.
+    # Step-1 rows only cover lines holding a lock, so this is a shortlist;
+    # build() checks it against the order's own lines.
+    later_ids = [oid for oid in later_locked_candidates(lock_rows, horizon) if oid not in details_by_id]
+    later = client.map(
+        lambda oid: client.get(ep.ORDER_DETAILS, id=oid) or {},
+        later_ids,
+        lambda d, t: progress("窗口外已锁足订单", d, t),
+    )
+    later_by_id = dict(zip(later_ids, later))
+
     # 3. per product: each order's locks
     products = sorted({
         s.get("productId") for d in details for s in ((d.get("order") or {}).get("subs") or [])
@@ -127,6 +142,7 @@ def fetch(
         "warehouse": warehouse, "warehouse_id": warehouse_id, "corp_id": corp_id,
         "horizon_days": horizon_days, "lock_rows": lock_rows, "wait_audit_rows": wait_rows,
         "details": details_by_id,
+        "later_details": later_by_id,
         "product_locks": locks_by_product,
     }
     snapshot = build(raw)
@@ -209,6 +225,78 @@ def fetch(
     return raw
 
 
+def _lock_totals(lock_rows: list[dict]) -> dict[str, list[float]]:
+    """Order id → [listed pieces, locked, locked on in-transit] over its step-1 rows."""
+    out: dict[str, list[float]] = {}
+    for row in lock_rows or []:
+        if not row.get("id"):
+            continue
+        acc = out.setdefault(row["id"], [0.0, 0.0, 0.0])
+        acc[0] += float(row.get("quantityTotal") or 0)
+        acc[1] += float(row.get("quantityLock") or 0)
+        acc[2] += float(row.get("quantityExpectedLock") or 0)
+    return out
+
+
+def later_locked_candidates(lock_rows: list[dict], horizon: date) -> list[str]:
+    """Ids of confirmed orders shipping after `horizon` whose locked lines are
+    all locked on hand."""
+    ship = {row["id"]: day(row.get("expectedDate")) for row in lock_rows or [] if row.get("id")}
+    return [
+        oid for oid, (listed, locked, expected) in _lock_totals(lock_rows).items()
+        if ship.get(oid) and ship[oid] > horizon and listed > 0 and not expected and locked >= listed
+    ]
+
+
+def _parse_order(oid: str, o: dict, warehouse_id: str, lock_of) -> Order:
+    merged: dict[str, Line] = {}
+    for s in o.get("subs") or []:
+        pid = s.get("productId") or ""
+        item = str(s.get("number") or pid)
+        qty = float(s.get("quantityTotal") if s.get("quantityTotal") is not None else s.get("quantity") or 0)
+        if item in merged:
+            merged[item].quantity += qty
+            continue
+        stock = next((x for x in s.get("stocks") or [] if x.get("warehouseId") == warehouse_id), {})
+        lock_total, lock_expected = lock_of(item, pid, qty)
+        merged[item] = Line(
+            item=item, product_id=pid, name=s.get("name") or s.get("englishName") or s.get("description") or "",
+            quantity=qty, case_pack=float(s.get("rate") or 0),
+            lock_total=lock_total, lock_expected=lock_expected,
+            free=float(stock.get("quantityFree") or 0),
+        )
+    so, agent = split_order_no(str(o.get("number") or ""), o.get("externalNumber"))
+    return Order(
+        id=o.get("id") or oid, number=so, agent_no=agent,
+        ship_date=day(o.get("expectedDate")), cancel_date=day(o.get("cancelDate")),
+        customer_id=o.get("customerId") or "", customer=o.get("customerName") or "",
+        rep=(o.get("repName") or "").strip(), corp=o.get("corpName") or "",
+        external_corp=o.get("externalCorpName") or "", po_number=o.get("poNumber") or "",
+        amount=float(o.get("amount") or 0), pallets=float(o.get("pallets") or 0),
+        arrival_status=o.get("arrivalStatusName") or "", note=o.get("bak") or "",
+        status=o.get("statusName") or "",
+        lines=list(merged.values()),
+    )
+
+
+def _later_locked(raw: dict, warehouse_id: str) -> list[Order]:
+    """Step 2b's orders, kept only when their step-1 on-hand locks cover every
+    piece on the order (a lock never exceeds its line, so every line is full)."""
+    totals = _lock_totals(raw.get("lock_rows") or [])
+    out = []
+    for oid, resp in (raw.get("later_details") or {}).items():
+        o = (resp or {}).get("order") or {}
+        if not o:
+            continue
+        _, locked, expected = totals.get(oid, [0.0, 0.0, 0.0])
+        order = _parse_order(oid, o, warehouse_id, lambda item, pid, qty: (0.0, 0.0))
+        if order.lines and not expected and locked >= order.quantity:
+            for line in order.lines:
+                line.lock_total = line.quantity
+            out.append(order)
+    return sorted(out, key=lambda o: (o.ship_date or date.max, o.number))
+
+
 def build(raw: dict) -> Snapshot:
     """Raw responses → Snapshot. Works on a partial raw too (steps 1–3)."""
     warehouse_id = raw.get("warehouse_id") or ""
@@ -226,33 +314,8 @@ def build(raw: dict) -> Snapshot:
         if not o:
             continue
         number = str(o.get("number") or "")
-        merged: dict[str, Line] = {}
-        for s in o.get("subs") or []:
-            pid = s.get("productId") or ""
-            item = str(s.get("number") or pid)
-            qty = float(s.get("quantityTotal") if s.get("quantityTotal") is not None else s.get("quantity") or 0)
-            if item in merged:
-                merged[item].quantity += qty
-                continue
-            stock = next((x for x in s.get("stocks") or [] if x.get("warehouseId") == warehouse_id), {})
-            lock_total, lock_expected = locks.get((number, pid), [0.0, 0.0])
-            merged[item] = Line(
-                item=item, product_id=pid, name=s.get("name") or s.get("englishName") or s.get("description") or "",
-                quantity=qty, case_pack=float(s.get("rate") or 0),
-                lock_total=lock_total, lock_expected=lock_expected,
-                free=float(stock.get("quantityFree") or 0),
-            )
-        so, agent = split_order_no(number, o.get("externalNumber"))
-        orders.append(Order(
-            id=o.get("id") or oid, number=so, agent_no=agent,
-            ship_date=day(o.get("expectedDate")), cancel_date=day(o.get("cancelDate")),
-            customer_id=o.get("customerId") or "", customer=o.get("customerName") or "",
-            rep=(o.get("repName") or "").strip(), corp=o.get("corpName") or "",
-            external_corp=o.get("externalCorpName") or "", po_number=o.get("poNumber") or "",
-            amount=float(o.get("amount") or 0), pallets=float(o.get("pallets") or 0),
-            arrival_status=o.get("arrivalStatusName") or "", note=o.get("bak") or "",
-            status=o.get("statusName") or "",
-            lines=list(merged.values()),
+        orders.append(_parse_order(
+            oid, o, warehouse_id, lambda item, pid, qty, number=number: tuple(locks.get((number, pid), [0.0, 0.0])),
         ))
 
     number_of = {o.id: o.number for o in orders}
@@ -310,7 +373,9 @@ def build(raw: dict) -> Snapshot:
         as_of=date.fromisoformat(raw["as_of"]) if raw.get("as_of") else pulled.date(),
         horizon_days=int(raw.get("horizon_days") or 30), orders=orders,
         confirmed_numbers=sorted({str(r.get("number") or "") for r in raw.get("lock_rows") or []} - {""}),
-        container_locks=container_locks, incoming=incoming, transit=transit, requests=int(raw.get("requests") or 0),
+        wait_audit_numbers=sorted({str(r.get("number") or "") for r in raw.get("wait_audit_rows") or []} - {""}),
+        container_locks=container_locks, incoming=incoming, transit=transit,
+        later_locked=_later_locked(raw, warehouse_id), requests=int(raw.get("requests") or 0),
         warnings=list(raw.get("warnings") or []),
     )
 

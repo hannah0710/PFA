@@ -144,11 +144,17 @@ class Snapshot(BaseModel):
     #: Every confirmed order number holding stock at the warehouse, in or out
     #: of the window — to notice orders that vanish between pulls.
     confirmed_numbers: list[str] = Field(default_factory=list)
+    #: Every Wait Auditing order number at the warehouse (empty in pulls from
+    #: before 2026-10-22) — a waiting order that's still there isn't "gone".
+    wait_audit_numbers: list[str] = Field(default_factory=list)
     container_locks: list[ContainerLock] = Field(default_factory=list)
     incoming: list[Incoming] = Field(default_factory=list)
     #: Every overseas container headed here and not received yet, whether or
     #: not an order is locked on it (empty in pulls from before 2026-10-19).
     transit: list[TransitContainer] = Field(default_factory=list)
+    #: Confirmed orders shipping after the horizon with every piece already
+    #: locked on hand (empty in pulls from before 2026-10-22).
+    later_locked: list[Order] = Field(default_factory=list)
     requests: int = 0
     #: Parts of the pull that failed without failing it (shown on the pages).
     warnings: list[str] = Field(default_factory=list)
