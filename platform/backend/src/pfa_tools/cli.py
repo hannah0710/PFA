@@ -9,6 +9,8 @@
     ./pfa transit pull                log in, pull every overseas container, save the run
     ./pfa transit show                print the latest run's summary
     ./pfa transit probe               print one response per transport endpoint
+    ./pfa pfacom pull                 log in, pull PFA.com's sales orders, save the run
+    ./pfa pfacom show                 print the latest run's summary (since the launch date)
     ./pfa restock run                 log in, pull the restock report, write Excel + HTML
     ./pfa restock run --replay DIR    recompute a saved day's raw/ folder
 """
@@ -28,6 +30,8 @@ fulfillment = typer.Typer(no_args_is_help=True, help="仓库订单履约建议")
 app.add_typer(fulfillment, name="fulfillment")
 transit = typer.Typer(no_args_is_help=True, help="海运在途柜监控")
 app.add_typer(transit, name="transit")
+pfacom = typer.Typer(no_args_is_help=True, help="PFA.com 订单看板")
+app.add_typer(pfacom, name="pfacom")
 
 
 def _restock_cli():
@@ -255,6 +259,61 @@ def transit_probe(
         typer.echo(f"wrote {out}")
     else:
         typer.echo(text)
+
+
+@pfacom.command("pull")
+def pfacom_pull() -> None:
+    """Log in, pull PFA.com's sales orders, save the run."""
+    from pfa_tools.tools.pfacom import service
+
+    def progress(stage: str, done: int = 0, total: int = 0) -> None:
+        typer.echo(f"  {stage} {done}/{total}" if total else f"  {stage}")
+
+    run_id = service.pull(progress)
+    typer.echo(f"saved {run_id}")
+    _pfacom_summary(run_id)
+
+
+@pfacom.command("show")
+def pfacom_show(run: Optional[str] = typer.Option(None, help="Run id; the latest when left out.")) -> None:
+    """Print a saved run's summary, from the launch date to today."""
+    from pfa_tools.tools.pfacom import runs
+
+    run_id = run or runs.latest()
+    if not run_id:
+        raise typer.Exit("还没有拉过数据：先运行 ./pfa pfacom pull")
+    _pfacom_summary(run_id)
+
+
+def _pfacom_summary(run_id: str) -> None:
+    from pfa_tools.tools.pfacom import service
+
+    r = service.result(run_id)
+    s, g, c, f = r["summary"], r["range"], r["customers"], r["fulfillment"]
+    pct = lambda v: "—" if v is None else f"{v:.0%}"  # noqa: E731
+    typer.echo(
+        f"{g['start']} – {g['end']}  订单 {s['orders']}（每天 {s['per_day']}）· 客户自助 {pct(s['self_share'])} · "
+        f"完成率 {pct(s['completion_rate'])} · 完成金额 ${s['done']['amount']:,.0f}"
+    )
+    for key, label in r["channels"].items():
+        x = s["by_channel"][key]
+        typer.echo(
+            f"  {label:<8} {x['orders']:>4} 单  完成 {x['completed']:>3}  取消 {x['canceled']:>3}  进行中 {x['open']:>3}  "
+            f"完成率 {pct(x['completion_rate'])}"
+        )
+    typer.echo(
+        f"  客户 {c['active']}（新 {c['new']}）· 复购客户占比 {pct(c['repeat_share'])} · "
+        f"{c['window_days']} 天复购率 {pct(c['repurchase_rate'])}（{c['repurchased']}/{c['cohort']}）"
+    )
+    typer.echo(
+        f"  发货用时中位 {f['median']} 天 · P90 {f['p90']} 天 · {f['target_days']} 天内 {pct(f['on_target'])} · "
+        f"积压 {len(r['backlog'])} 单 · 待付款 {len(r['unpaid'])} 单"
+    )
+    excluded = r["excluded"]
+    if excluded["tests"] or excluded["customers"]:
+        typer.echo(f"  未计入：测试单 {excluded['tests']}，排除客户 {excluded['customers']}")
+    for w in r["run"]["warnings"]:
+        typer.echo(f"  ! {w}")
 
 
 if __name__ == "__main__":

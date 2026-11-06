@@ -185,10 +185,13 @@ def match(
                     keys.append(key)
             arrived_keys = [k for k in keys if containers[k].arrived]
             locked = sum(l.quantity for l in held)
-            stale = [
-                container_key(l.container, l.loading_order) for l in held
+            # A record with neither container nor loading order has no key;
+            # it still shows in the stale-lock list (by shipment number).
+            stale = list(dict.fromkeys(
+                k for l in held
                 if stale_before and l.eta and l.eta < stale_before
-            ]
+                and (k := container_key(l.container, l.loading_order))
+            ))
             if not held:
                 verdict = LINE_NO_LOCK
             elif len(arrived_keys) < len(keys):
