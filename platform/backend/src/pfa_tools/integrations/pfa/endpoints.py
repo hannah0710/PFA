@@ -88,3 +88,36 @@ TRANSPORT_TYPE_OVERSEAS = 2
 #: language, e.g. "Transportation Target Warehouse Change" / 运输目标仓库变更).
 OPERATION_INFO_SELECT = f"{BIZ_HOST}/OperationInfos/OperationInfoSelect"
 OPERATION_SOURCE_TRANSPORT = 9  # enums.operationSourceType.transportOrder
+
+#: Sales orders (biz.pfa.com/order/manage, "Wholesale → Sales Order";
+#: /src/views/order/Manage.vue). OrderManage's model carries the default
+#: filter and the status / payment enums; OrderPaged takes `corpId`, so a
+#: login under another company can list PFA.com's orders. Rows carry
+#: isPfaOrder ("PFA Order": placed at pfa.com checkout), isPlatform
+#: ("From PFA"), customerQuoteNumber (CQ…, the sales quotation it came
+#: from), createTime, expectedDate (ship date), requirePayDate, deliveryTime
+#: (completed), paidAmount, invoiceStatus.
+ORDER_MANAGE = f"{BIZ_HOST}/Orders/OrderManage"
+ORDER_PAGED = f"{BIZ_HOST}/Orders/OrderPaged"
+ORDER_COMPLETED = 40
+ORDER_CANCELED = 0
+ORDER_UNPAID_TIMEOUT = -5  # "Cancelled (Unpaid Timeout)"
+ORDER_REJECTED = 5
+ORDER_NOT_SUBMITTED = -1
+OPERATION_SOURCE_SALE_ORDER = 1  # enums.operationSourceType.saleOrder
+
+#: Payments collected on sales orders (/invoice-receive-sales/collection-query):
+#: one row per collection or refund — targetNumber (the order number), action
+#: (10 Collect / Refund), paymentTypeName (Stripe, Check, Wire …), amount,
+#: payTime, statusName. Only answers under the order's own company (1005
+#: "Do not have permission" from another), hence the company switch below.
+INVOICE_COLLECTION_QUERY = f"{BIZ_HOST}/InvoiceReceives/InvoiceReceiveCollectionQueryForSales"
+INVOICE_COLLECTION_PAGED = f"{BIZ_HOST}/InvoiceReceives/InvoiceReceiveCollectionPagedForSales"
+
+#: The logged-in user's companies (`corps`: key + name) and current one
+#: (`corpName`).
+HOME_INDEX = f"{BIZ_HOST}/Home/Index"
+#: Switch the login's company: POST corpId → a new token in value.identity.
+#: The old token stops working, and the account's current company changes in
+#: every other session too (the person's own Chrome) — switch back after.
+CHANGE_LOGIN_CORP = "https://baseserv.pfa.com/Home/ChangeLoginCorp"

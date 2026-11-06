@@ -155,3 +155,12 @@ def test_waiting_orders_still_waiting_are_not_gone():
     cur.wait_audit_numbers = ["2"]
     r = compute(cur, Settings(), previous=prev)
     assert [o["number"] for o in r["diff"]["gone"]] == ["1", "3"]
+
+
+def test_stale_lock_without_container_or_loading_order_does_not_break():
+    from helpers import lock as clock
+    o = order("44675", AS_OF, [line("61307", 2016, lock=2016, expected=2016)])
+    old = clock("44675", "61307", 2016, eta=AS_OF - timedelta(days=400))  # no container, no loading order
+    r = compute(snapshot([o], [old]), Settings())
+    assert r["c_orders"][0]["lines"][0]["stale"] == []
+    assert [s["order"] for s in r["anomalies"]["stale_locks"]] == ["44675"]

@@ -8,6 +8,7 @@ package `pfa_tools`) and one SvelteKit frontend (`frontend/`). Tools so far:
   `../restock-advisor` on 2026-10-08 with identical results. See
   [its README](backend/src/pfa_tools/tools/restock/README.md).
 - **海运在途监控** (`tools/transit/`, pages `/transit`), described below.
+- **PFA.com 订单看板** (`tools/pfacom/`, pages `/pfacom`), described below.
 
 One login serves every tool.
 
@@ -266,3 +267,70 @@ beyond "陈旧" days is left out. Receiving containers don't queue.
 On 10-15 the transport list held 425 overseas orders. 230 were in scope;
 78 of them were stale (ETA more than 30 days ago, still not received), some
 from 2021–2025. These old records are why "陈旧" is a separate setting.
+
+## PFA.com 订单看板 (`tools/pfacom/`)
+
+PFA.com's sales orders during the trial run: how many come in each day, who
+placed them, how many complete, whether customers come back, and how fast
+orders ship.
+
+```
+./pfa pfacom pull     log in, pull, save (~/.pfa-tools/pfacom/runs/<time>/)
+./pfa pfacom show     the latest pull's summary, launch date to today
+```
+
+**Pull** (`sources/live.py`). About 1,300 requests on the first pull, under a
+minute; later pulls reuse the logs of orders that were already closed.
+1. `OrderPaged` with `corpId` PFA.com, every status, since 2024: one row per
+   order. Orders from before the launch are pulled too, so a customer's first
+   order is known.
+2. `OperationInfoSelect` (sourceType 1) per order: the change log. It shows who
+   created the order, audits, cancels (operator "Auto Created" is the system)
+   and completion.
+3. `InvoiceReceiveCollectionPagedForSales`: payments and refunds, matched to
+   orders by number. This list only answers under the PFA.com company, so the
+   pull switches the login there (`/Home/ChangeLoginCorp`) and switches back
+   at the end. The switch retires the old token, and the new one is kept. It
+   also changes the company shown in the person's own Chrome while the pull
+   runs.
+   - Stripe payments carry the US wall clock at UTC−7 labelled +08:00.
+     Read that way, 11526 is paid 23 s after checkout.
+   - Check and wire payments carry only a date (midnight Pacific).
+
+**Channel** (`compute.py`), one per order:
+- **销售报价单下单**: the order links a CQ sales quotation.
+- **客户自助下单**: PFA Order = yes, created by the customer's own account.
+- **销售直接录入**: everything else. These are staff orders without a
+  quotation (the Yiwu social-media team, for example), and pfa.com orders
+  that a staff account placed for a customer.
+
+Staff accounts are the creators of orders not placed at checkout, plus
+everyone who audited an order.
+
+**Outcome.** Completed, cancelled or open. A cancel is one of three kinds:
+- 超时未付款: status Cancelled (Unpaid Timeout), or cancelled by the system;
+- 客户自己取消: cancelled by the account that placed the order;
+- 内部取消: cancelled by staff.
+
+Completion rate = completed ÷ (completed + cancelled). Open orders are left out.
+
+**Ship time** = completed − ready. A Prepaid order is ready once paid. If the
+payment was entered after the order shipped, it is ready from the audit
+instead. Any other order is ready once audited.
+
+**Customers.** Lifetime numbers use every PFA.com order. New vs returning
+goes by the date of the first order.
+- *N-day repurchase*: customers whose first completed order is in the range
+  and at least N days old, and who completed another order within N days.
+- *From sales to self-service*: customers whose first order was entered by
+  sales and who later ordered on the site themselves.
+
+**Left out:** customers whose name contains a test keyword (`test`), and the
+excluded customers (default `PFA Technology LLC`, the company's own orders).
+Both are set in 设置.
+
+**What needs someone now** covers orders created since the launch date only:
+- *待发货积压*: ready more than N days and not completed;
+- *待付款*: Prepaid and unpaid.
+
+Older orders that never closed are only counted.

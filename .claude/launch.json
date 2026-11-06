@@ -1,0 +1,13 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "pfa-web-preview",
+      "runtimeExecutable": "/Users/ww/Documents/GitHub/PFA/platform/backend/.venv/bin/python",
+      "runtimeArgs": ["-m", "pfa_tools.cli", "web", "--no-open", "--port", "8771"],
+      "env": {"PYTHONPATH": "/Users/ww/Documents/GitHub/PFA/platform/backend/src"},
+      "cwd": "/Users/ww/Documents/GitHub/PFA/platform",
+      "port": 8771
+    }
+  ]
+}

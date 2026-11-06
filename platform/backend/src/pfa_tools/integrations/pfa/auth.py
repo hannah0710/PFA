@@ -65,6 +65,12 @@ class TokenStore:
                 self._token = login()
             return self._token
 
+    def replace(self, token: str) -> None:
+        """A new token for the same login (after a company switch, which
+        invalidates the old one)."""
+        with self._lock:
+            self._token = token
+
     def forget(self) -> None:
         """Drop a token the server rejected, so the next pull logs in again."""
         with self._lock:

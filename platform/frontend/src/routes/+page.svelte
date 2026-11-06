@@ -25,6 +25,11 @@
 		<div class="card-title" style="font-size:24px">海运在途监控</div>
 		<p class="card-body">海上有哪些柜、哪天到、柜里有什么；每天到柜和卸柜压力；逾期、卡住、影响订单的异常。</p>
 	</a>
+	<a class="card elev-sm" href="/pfacom">
+		<div class="card-kicker">PFA.com</div>
+		<div class="card-title" style="font-size:24px">订单看板</div>
+		<p class="card-body">每天多少单、客户自助还是销售录入、完成率、复购、发货时效、待发货和待付款。</p>
+	</a>
 	<div class="card" style="opacity:0.55">
 		<div class="card-kicker">规划中</div>
 		<div class="card-title" style="font-size:24px">生产单</div>

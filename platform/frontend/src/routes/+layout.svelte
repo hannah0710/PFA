@@ -7,7 +7,8 @@
 	const tools: { href: string; label: string; external?: boolean }[] = [
 		{ href: '/fulfillment', label: '履约建议' },
 		{ href: '/restock', label: '补货建议' },
-		{ href: '/transit', label: '海运在途' }
+		{ href: '/transit', label: '海运在途' },
+		{ href: '/pfacom', label: 'PFA.com 订单' }
 	];
 </script>
 
