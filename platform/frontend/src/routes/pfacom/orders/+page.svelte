@@ -82,12 +82,12 @@
 						<td colspan="10">
 							<dl class="facts small">
 								<dt>门户状态</dt><dd>{o.status}{o.external ? ` · 代理单 ${o.external}` : ''}</dd>
-								<dt>仓库 / 运输</dt><dd>{o.warehouse || '—'} · {o.transport || '—'}</dd>
+								<dt>仓库 / 运输</dt><dd>{o.warehouse || '—'} · {o.transport || '—'}{#if o.wms_number} · 出库单 {o.wms_number}（{o.wms_status}）{/if}</dd>
 								<dt>付款条件</dt><dd>{o.term}{o.pay_by ? ` · 付款期限 ${md(o.pay_by)}` : ''}{o.refunded ? ` · 退款 ${money(o.refunded)}` : ''}</dd>
 								<dt>毛利率 / 运费</dt><dd>{pct(o.margin, 1)} · 客户运费 {money(o.freight)} · {n(o.pieces)} 件</dd>
 								<dt>时间线</dt>
 								<dd>
-									下单 {when(o.created_at)}{#if o.paid_at} → 付款 {when(o.paid_at)}{/if}{#if o.ready_at} → 可发货 {when(o.ready_at)}{/if}{#if o.completed_at} → 完成 {when(o.completed_at)}{/if}{#if o.canceled_at} → 取消 {when(o.canceled_at)}（{o.canceled_by}）{/if}
+									下单 {when(o.created_at)}{#if o.paid_at} → 付款 {when(o.paid_at)}{/if}{#if o.ready_at} → 可发货 {when(o.ready_at)}{/if}{#if o.released_at} → 下发仓库 {when(o.released_at)}{/if}{#if o.picked_at} → 拣货完成 {when(o.picked_at)}{/if}{#if o.shipped_at} → 出库 {when(o.shipped_at)}{/if}{#if o.completed_at} → 完成 {when(o.completed_at)}{/if}{#if o.canceled_at} → 取消 {when(o.canceled_at)}（{o.canceled_by}）{/if}
 									{#if o.waiting_days !== null}<span class="red"> · 可发货后已等 {n(o.waiting_days, 1)} 天</span>{/if}
 								</dd>
 								{#if o.touched_by.length}<dt>人工改过</dt><dd>{o.touched_by.join('、')}{o.price_changed ? '（改过价）' : ''}</dd>{/if}
@@ -105,7 +105,7 @@
 {#if rows.length > LIMIT}
 	<p class="text-muted small">只显示前 {LIMIT} 单（共 {rows.length}），全部见导出的 Excel。</p>
 {/if}
-<p class="text-muted small">点一行看时间线。时间按 {r.range.timezone}。发货用时 = 完成 − 可发货（预付款的单从付款起，其余从审核起）。</p>
+<p class="text-muted small">点一行看时间线。时间按 {r.range.timezone}。发货用时 = 出库 − 可发货（出库取 WMS，读不到按门户完成；预付款的单从付款起，其余从审核起）。</p>
 
 <style>
 	i.dot {

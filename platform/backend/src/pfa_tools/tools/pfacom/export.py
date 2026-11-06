@@ -33,15 +33,16 @@ def _orders(wb: Workbook, title: str, result: dict, rows: list[dict]) -> None:
     _sheet(wb, title, [
         "订单号", "下单时间", "客户", "州", "渠道", "报价单", "录入人", "状态", "结果", "取消原因", "取消人",
         "付款条件", "已付款", "付款方式", "付款时间", "金额", "毛利率", "客户运费", "仓库", "运输方式",
-        "应发货日", "可发货", "完成时间", "发货用时(天)", "已等(天)", "人工改过", "缺货/延误", "代理单",
+        "应发货日", "可发货", "下发仓库", "拣货完成", "出库", "完成时间", "发货用时(天)", "已等(天)", "人工改过", "缺货/延误", "代理单",
     ], [
         [o["number"], o["created_at"], o["customer"], o["state"], ch[o["channel"]], o["quote_number"], o["creator"],
          o["status"], oc[o["outcome"]], why.get(o["cancel_reason"], ""), o["canceled_by"],
          o["term"], "是" if o["paid"] else "否", o["pay_method"], o["paid_at"], o["amount"], o["margin"], o["freight"],
-         o["warehouse"], o["transport"], o["ship_date"], o["ready_at"], o["completed_at"], o["lead_days"],
+         o["warehouse"], o["transport"], o["ship_date"], o["ready_at"], o["released_at"], o["picked_at"], o["shipped_at"],
+         o["completed_at"], o["lead_days"],
          o["waiting_days"], "、".join(o["touched_by"]), o["stock_issue"], o["external"]]
         for o in rows
-    ], [9, 16, 26, 6, 14, 10, 12, 12, 8, 12, 12, 9, 7, 12, 16, 10, 8, 9, 11, 14, 11, 16, 16, 10, 8, 14, 24, 18])
+    ], [9, 16, 26, 6, 14, 10, 12, 12, 8, 12, 12, 9, 7, 12, 16, 10, 8, 9, 11, 14, 11, 16, 16, 16, 16, 16, 10, 8, 14, 24, 18])
 
 
 def workbook(result: dict) -> bytes:

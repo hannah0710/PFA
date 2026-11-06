@@ -33,6 +33,20 @@ class Payment(BaseModel):
         return self.status.lower() == "success"
 
 
+class Shipment(BaseModel):
+    """The warehouse's outbound order (wms.pfa.com SO…) for this order. Its
+    times are the latest over its lines, None until every line has one."""
+
+    number: str
+    warehouse: str = ""
+    status: int = 0
+    status_name: str = ""  # Wait Allocate / Allocated / Picked / Shipped …
+    released_at: Optional[datetime] = None  # created in the WMS
+    allocated_at: Optional[datetime] = None
+    picked_at: Optional[datetime] = None
+    shipped_at: Optional[datetime] = None
+
+
 class Order(BaseModel):
     id: str
     number: str
@@ -67,6 +81,8 @@ class Order(BaseModel):
     completed_at: Optional[datetime] = None  # deliveryTime
     events: list[Event] = Field(default_factory=list)
     payments: list[Payment] = Field(default_factory=list)
+    #: Not cancelled ones, oldest first; empty if it never reached the WMS.
+    shipments: list[Shipment] = Field(default_factory=list)
 
     def first(self, prefix: str) -> Optional[Event]:
         hits = [e for e in self.events if e.description.startswith(prefix)]
@@ -87,5 +103,8 @@ class Snapshot(BaseModel):
     #: False when the payment records couldn't be read: paid / unpaid then
     #: comes from the order's invoice status, without a time.
     payments_read: bool = True
+    #: False when the WMS outbound orders couldn't be read: ship time then
+    #: comes from the portal's completion time, with no stages.
+    wms_read: bool = True
     requests: int = 0
     warnings: list[str] = Field(default_factory=list)

@@ -11,7 +11,11 @@ Each order gets:
   Cancelled (Unpaid Timeout), or cancelled by the system), `customer` (by the
   account that placed it) or `internal` (by staff).
 - **ready**: when it could ship — a Prepaid order once paid, any other once
-  audited (else created). **Lead** = completed − ready.
+  audited (else created). **Lead** = shipped − ready, shipped being the
+  WMS's last line out (else the portal's completion, the same moment: the
+  system completes the order when the WMS ships it). With the WMS times the
+  lead splits into stages: ready → released to the warehouse → allocation
+  starts → picked → shipped.
 
 The range picks orders by the day they were created, in the settings' time
 zone. Tests and excluded customers are left out of every number.
@@ -39,6 +43,14 @@ STOCK_ISSUES = ("does not have enough quantity", "delayed for arrival")
 #: Lead-time buckets, in days: (label, upper bound).
 LEAD_BUCKETS = [("≤1 天", 1), ("1–2 天", 2), ("2–3 天", 3), ("3–5 天", 5), ("5–7 天", 7), ("7–14 天", 14), (">14 天", None)]
 CANCELED = {ep.ORDER_CANCELED, ep.ORDER_UNPAID_TIMEOUT, ep.ORDER_REJECTED}
+#: The lead's stages: key → (label, from → to).
+STAGES = {
+    "release": ("下发仓库", "可发货 → 仓库收到出库单"),
+    "queue": ("等待分配", "仓库收到 → 开始分配库存"),
+    "pick": ("分配拣货", "开始分配 → 拣货完成"),
+    "ship": ("拣货到出库", "拣货完成 → 出库"),
+}
+NOT_RELEASED = "未下发仓库"
 
 
 @dataclass
@@ -57,7 +69,14 @@ class Fact:
     audited_at: Optional[datetime] = None
     ready_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    released_at: Optional[datetime] = None  # WMS
+    allocated_at: Optional[datetime] = None
+    picked_at: Optional[datetime] = None
+    shipped_at: Optional[datetime] = None
+    wms_number: str = ""
+    wms_status: str = ""
     lead_days: Optional[float] = None
+    stages: Optional[dict[str, float]] = None
     touched_by: list[str] = field(default_factory=list)  # staff who changed a self order
     price_changed: bool = False
     stock_issue: str = ""
@@ -127,12 +146,30 @@ def fact(o: Order, staff: set[str], tz: ZoneInfo, settings: Settings) -> Fact:
 
     done = o.first("Change the order status to 【Completed】")
     f.completed_at = o.completed_at or (done.at if done else None)
-    if f.outcome == "completed" and f.completed_at and f.ready_at:
-        if f.ready_at > f.completed_at:
+    if o.shipments:
+        last = o.shipments[-1]
+        f.wms_number, f.wms_status = last.number, last.status_name
+        f.released_at = min((s.released_at for s in o.shipments if s.released_at), default=None)
+        f.allocated_at = min((s.allocated_at for s in o.shipments if s.allocated_at), default=None)
+        if all(s.picked_at for s in o.shipments):
+            f.picked_at = max(s.picked_at for s in o.shipments)
+        if all(s.shipped_at for s in o.shipments):
+            f.shipped_at = max(s.shipped_at for s in o.shipments)
+    out = f.shipped_at or f.completed_at
+    if f.outcome == "completed" and out and f.ready_at:
+        if f.ready_at > out:
             # Payment recorded after it shipped (a check entered later): it
             # could ship once audited.
-            f.ready_at = min(f.audited_at or created, f.completed_at)
-        f.lead_days = max(0.0, _days(f.ready_at, f.completed_at))
+            f.ready_at = min(f.audited_at or created, out)
+        f.lead_days = max(0.0, _days(f.ready_at, out))
+        if f.shipped_at and f.released_at and f.allocated_at and f.picked_at:
+            # Each stage starts where the last ended, so they add up to the lead.
+            t, f.stages = f.ready_at, {}
+            for key, at in (("release", f.released_at), ("queue", f.allocated_at),
+                            ("pick", f.picked_at), ("ship", f.shipped_at)):
+                end_ = max(t, at)
+                f.stages[key] = _days(t, end_)
+                t = end_
 
     if f.channel == "self":
         f.touched_by = sorted({
@@ -230,8 +267,9 @@ def _fulfillment(fs: list[Fact], settings: Settings, tz: ZoneInfo) -> dict:
     done = [f for f in fs if f.outcome == "completed" and f.lead_days is not None]
     leads = [f.lead_days for f in done]
     on_target = sum(1 for v in leads if v <= settings.ship_days_target)
-    with_date = [f for f in done if f.o.ship_date and f.completed_at]
-    met = sum(1 for f in with_date if f.completed_at.astimezone(tz).date() <= f.o.ship_date)
+    with_date = [f for f in done if f.o.ship_date]
+    met = sum(1 for f in with_date if (f.shipped_at or f.completed_at).astimezone(tz).date() <= f.o.ship_date)
+    staged = [f for f in done if f.stages]
 
     def group(key) -> list[dict]:
         groups: dict[str, list[float]] = defaultdict(list)
@@ -258,6 +296,14 @@ def _fulfillment(fs: list[Fact], settings: Settings, tz: ZoneInfo) -> dict:
         "by_warehouse": group(lambda f: f.o.warehouse),
         "by_transport": group(lambda f: f.o.transport),
         "stock_issues": sum(1 for f in fs if f.stock_issue),
+        "from_wms": sum(1 for f in done if f.shipped_at),
+        "staged": len(staged),
+        "stages": [
+            {"key": k, "label": label, "span": span,
+             "median": _quantile(v := [f.stages[k] for f in staged], 0.5), "p90": _quantile(v, 0.9),
+             "mean": round(sum(v) / len(v), 2) if v else None}
+            for k, (label, span) in STAGES.items()
+        ],
     }
 
 
@@ -353,6 +399,8 @@ def _order_row(f: Fact, now: datetime, tz: ZoneInfo) -> dict:
         "paid": f.paid, "pay_method": f.pay_method, "refunded": f.refunded,
         "created_at": local(o.created_at), "paid_at": local(f.paid_at), "ready_at": local(f.ready_at),
         "completed_at": local(f.completed_at), "canceled_at": local(f.canceled_at),
+        "released_at": local(f.released_at), "picked_at": local(f.picked_at), "shipped_at": local(f.shipped_at),
+        "wms_number": f.wms_number, "wms_status": f.wms_status,
         "ship_date": o.ship_date, "pay_by": o.pay_by,
         "lead_days": round(f.lead_days, 2) if f.lead_days is not None else None,
         "waiting_days": waiting,
@@ -415,13 +463,15 @@ def compute(
     stale_open = sum(1 for f in counted if f.outcome == "open" and f.day < settings.launch_date)
     backlog = [f for f in open_now if f.ready_at and _days(f.ready_at, now) > settings.backlog_days]
     unpaid = [f for f in open_now if f.o.term == "Prepaid" and not f.paid]
+    # Where the orders that could ship are now: not yet released, or the WMS's status.
+    pipeline = Counter(f.wms_status or NOT_RELEASED for f in open_now if f.ready_at)
     by_creator = Counter(f.o.creator or "—" for f in fs if f.channel != "self")
     states = Counter(f.o.state or "—" for f in fs)
 
     return {
         "run": {
             "pulled_at": snapshot.pulled_at, "as_of": as_of, "requests": snapshot.requests,
-            "warnings": snapshot.warnings, "payments_read": snapshot.payments_read,
+            "warnings": snapshot.warnings, "payments_read": snapshot.payments_read, "wms_read": snapshot.wms_read,
             "total": len(snapshot.orders), "login_corp": snapshot.login_corp,
         },
         "range": {"start": start, "end": end, "step": step, "launch": settings.launch_date,
@@ -449,6 +499,7 @@ def compute(
         "backlog": [_order_row(f, now, tz) for f in sorted(backlog, key=lambda f: f.ready_at)],
         "unpaid": [_order_row(f, now, tz) for f in sorted(unpaid, key=lambda f: f.o.created_at)],
         "stale_open": stale_open,
+        "pipeline": pipeline.most_common(),
         "by_creator": by_creator.most_common(),
         "by_state": states.most_common(15),
     }

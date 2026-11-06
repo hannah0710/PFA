@@ -51,6 +51,15 @@ export interface LeadGroup {
 	on_target: number | null;
 }
 
+export interface Stage {
+	key: string;
+	label: string;
+	span: string;
+	median: number | null;
+	p90: number | null;
+	mean: number | null;
+}
+
 export interface OrderRow {
 	id: string;
 	number: string;
@@ -80,6 +89,11 @@ export interface OrderRow {
 	paid_at: string | null;
 	ready_at: string | null;
 	completed_at: string | null;
+	released_at: string | null;
+	picked_at: string | null;
+	shipped_at: string | null;
+	wms_number: string;
+	wms_status: string;
 	canceled_at: string | null;
 	ship_date: string | null;
 	pay_by: string | null;
@@ -121,6 +135,7 @@ export interface Result {
 		requests: number;
 		warnings: string[];
 		payments_read: boolean;
+		wms_read: boolean;
 		total: number;
 		login_corp: string;
 	};
@@ -171,6 +186,9 @@ export interface Result {
 		by_warehouse: LeadGroup[];
 		by_transport: LeadGroup[];
 		stock_issues: number;
+		from_wms: number;
+		staged: number;
+		stages: Stage[];
 	};
 	customers: {
 		active: number;
@@ -193,6 +211,7 @@ export interface Result {
 	backlog: OrderRow[];
 	unpaid: OrderRow[];
 	stale_open: number;
+	pipeline: [string, number][];
 	by_creator: [string, number][];
 	by_state: [string, number][];
 }
