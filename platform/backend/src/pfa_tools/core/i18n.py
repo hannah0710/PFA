@@ -75,7 +75,10 @@ def saved(text: str, templates) -> str:
 
 
 #: Units the settings pages show next to a number.
-UNITS_EN = {"天": "days", "个": "", "柜": "containers", "件": "pcs", "箱": "cases", "小时": "hours", "周": "weeks"}
+UNITS_EN = {
+    "天": "days", "个": "", "柜": "containers", "件": "pcs", "箱": "cases", "小时": "hours", "周": "weeks",
+    "件/天": "pcs/day", "× 7 日日均": "× 7-day avg", "名": "",
+}
 
 
 def field(meta: dict) -> dict:

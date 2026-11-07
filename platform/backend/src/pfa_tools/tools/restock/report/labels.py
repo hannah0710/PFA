@@ -1,4 +1,6 @@
-"""Chinese names for the operations the rules recommend.
+"""Chinese names for the operations the rules recommend — and, when the page
+asks for English (core.i18n), the same in English. Each `*_zh` helper words
+its text in the request's language; Chinese is the default.
 
 Whoever executes these in the ERP works in Chinese, and reading an action off the
 English columns takes three of them (action + source warehouse + which pool). One
@@ -11,6 +13,7 @@ can't drift apart.
 
 from typing import Optional
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.tools.restock.models import Decision
 from pfa_tools.tools.restock.rules.lock_cover import ACTION as LOCK_STOCK
 from pfa_tools.tools.restock.rules.lock_cover import (
@@ -23,7 +26,7 @@ from pfa_tools.tools.restock.rules.lock_cover import (
 )
 from pfa_tools.tools.restock import velocity
 from pfa_tools.tools.restock.rules.cross_region import ACTION as CROSS_REGION
-from pfa_tools.tools.restock.rules.cross_region import LANES
+from pfa_tools.tools.restock.rules.cross_region import LANES, lane_name
 from pfa_tools.tools.restock.rules.release import ACTION as RELEASE_LOCK
 from pfa_tools.tools.restock.rules.release import (
     HINT_DATA,
@@ -40,6 +43,7 @@ SITE_ZH = {
     "NJ(Ethel)": "Ethel",
     "NJ(Heller)": "Heller",
 }
+SITE_EN = {"CA": "LA", "NJ(Ethel)": "Ethel", "NJ(Heller)": "Heller"}
 
 #: Locking stock that is in the building vs. locking an incoming shipment.
 POOL_ZH = {
@@ -50,11 +54,15 @@ POOL_ZH = {
     POOL_EXPECTED_LATE: "期货锁定",
 }
 
+POOL_EN = {POOL_ON_HAND: "lock on hand", POOL_EXPECTED: "lock expected", POOL_EXPECTED_LATE: "lock expected"}
+
 #: Moving stock that is already locked into the e-commerce pool.
 TRANSFER_ZH = "锁定库存转电商仓"
+TRANSFER_EN = "locked → e-com"
 
 #: Handing locked stock back to wholesale (R3).
 RELEASE_ZH = "锁定库存释放"
+RELEASE_EN = "release lock"
 
 STATUS_ZH = {
     velocity.NORMAL: "正常",
@@ -70,23 +78,41 @@ BASIS_ZH = {
     velocity.BASIS_NONE: "不计需求",
 }
 
+STATUS_EN = {
+    velocity.NORMAL: "Normal",
+    velocity.DELISTED: "Maybe delisted",
+    velocity.SLOWING: "Slowing",
+    velocity.SURGING: "New / surging",
+}
+BASIS_EN = {
+    velocity.BASIS_AVG7: "7-day avg",
+    velocity.BASIS_RECENT: "2-day avg",
+    velocity.BASIS_LAST_DAY: "Last day",
+    velocity.BASIS_NONE: "No demand",
+}
+
 
 def status_zh(product) -> str:
     v = product.velocity
-    return STATUS_ZH.get(v.status, v.status) if v else ""
+    return tr(STATUS_ZH.get(v.status, v.status), STATUS_EN.get(v.status, v.status)) if v else ""
 
 
 def basis_zh(product) -> str:
     v = product.velocity
-    return BASIS_ZH.get(v.basis, v.basis) if v else ""
+    return tr(BASIS_ZH.get(v.basis, v.basis), BASIS_EN.get(v.basis, v.basis)) if v else ""
 
 
 REGION_ZH = {"NJ": "美东", "CA": "美西"}
+REGION_EN = {"NJ": "East", "CA": "West"}
+
+
+def _region(r: str) -> str:
+    return tr(REGION_ZH.get(r, r), REGION_EN.get(r, r))
 
 
 def region_zh(region: str) -> str:
     """'NJ+CA' → '美东、美西'; warehouse names pass through."""
-    return "、".join(REGION_ZH.get(r, r) for r in region.split("+"))
+    return tr("、", ", ").join(_region(r) for r in region.split("+"))
 
 
 def hint_region_zh(hint: ReleaseHint) -> str:
@@ -99,41 +125,47 @@ def hint_region_zh(hint: ReleaseHint) -> str:
 
 def hint_type_zh(hint: ReleaseHint) -> str:
     return {
-        HINT_PRODUCTION: "增加生产单",
-        HINT_DELISTED: "疑似下架",
-        HINT_DATA: "数据异常",
-        HINT_EXPECTED: "期货异常",
+        HINT_PRODUCTION: tr("增加生产单", "More production"),
+        HINT_DELISTED: tr("疑似下架", "Maybe delisted"),
+        HINT_DATA: tr("数据异常", "Data anomaly"),
+        HINT_EXPECTED: tr("期货异常", "Expected-stock anomaly"),
     }.get(hint.kind, hint.kind)
 
 
 def hint_text_zh(hint: ReleaseHint) -> str:
     if hint.kind == HINT_PRODUCTION:
-        return (
-            f"批发已无可售库存（现货+期货），已建议释放 {hint.suggested_release:,.0f} 件，"
-            "请增加生产单"
+        return tr(
+            f"批发已无可售库存（现货+期货），已建议释放 {hint.suggested_release:,.0f} 件，请增加生产单",
+            f"Wholesale has no saleable stock left (on hand + expected); {hint.suggested_release:,.0f} pcs "
+            "already suggested for release. Add a production order",
         )
     if hint.kind == HINT_DELISTED:
         split = ""
         if len(hint.by_region) > 1:
-            split = "（" + "、".join(
-                f"{REGION_ZH.get(r, r)} {n:,.0f}" for r, n in hint.by_region
-            ) + "）"
-        return (
-            f"疑似下架，已锁定 {hint.locked:,.0f} 件{split}，"
-            f"建议释放 {hint.suggested_release:,.0f} 件（请确认后操作）"
+            split = tr("（", " (") + tr("、", ", ").join(
+                f"{_region(r)} {n:,.0f}" for r, n in hint.by_region
+            ) + tr("）", ")")
+        return tr(
+            f"疑似下架，已锁定 {hint.locked:,.0f} 件{split}，建议释放 {hint.suggested_release:,.0f} 件（请确认后操作）",
+            f"Maybe delisted: {hint.locked:,.0f} pcs locked{split}; suggest releasing "
+            f"{hint.suggested_release:,.0f} pcs (confirm before acting)",
         )
     if hint.kind == HINT_EXPECTED:
         parts = []
         for order, delivered, overdue, status, unlocked in hint.shipments:
-            when = f"预计 {_md(delivered)} 到货" if delivered else "无到货日期"
-            late = f"，已逾期 {overdue:,.0f} 天" if overdue else ""
-            parts.append(f"运单 {order} {when}{late}，状态 {status}，未锁 {unlocked:,.0f} 件")
-        return "；".join(parts) + "。本次不参与锁定，请核对"
+            when = tr(f"预计 {_md(delivered)} 到货", f"due {_md(delivered)}") if delivered else tr("无到货日期", "no arrival date")
+            late = tr(f"，已逾期 {overdue:,.0f} 天", f", {overdue:,.0f} days overdue") if overdue else ""
+            parts.append(tr(f"运单 {order} {when}{late}，状态 {status}，未锁 {unlocked:,.0f} 件",
+                            f"Shipment {order} {when}{late}, status {status}, {unlocked:,.0f} pcs unlocked"))
+        return tr("；", "; ").join(parts) + tr("。本次不参与锁定，请核对", ". Left out of locking this time; please check")
     if hint.kind == HINT_DATA:
-        return (
+        return tr(
             f"{hint.region} 期货锁定超过在途量 {hint.overlocked:,.0f} 件"
             f"（批发仓预期可售为 −{hint.overlocked:,.0f}），工具已按 0 计算；"
-            "可能是货已到仓但锁未转到现货，请核对运输单"
+            "可能是货已到仓但锁未转到现货，请核对运输单",
+            f"{hint.region}: expected-stock locks exceed what's in transit by {hint.overlocked:,.0f} pcs "
+            f"(wholesale expected saleable is −{hint.overlocked:,.0f}); counted as 0. The stock may have "
+            "arrived without the lock moving to on-hand; check the transport order",
         )
     return ""
 
@@ -147,14 +179,14 @@ def cross_region_notes_zh(decisions) -> dict[tuple[str, str], str]:
             key = (d.product_id, d.to_warehouse or "", _lane_label(d))
             cases[key] = cases.get(key, 0) + (d.quantity_cases or 0)
     return {
-        (pid, region): f"已建议{label} {n:,} 箱"
+        (pid, region): tr(f"已建议{label} {n:,} 箱", f"suggested {label} {n:,} cases")
         for (pid, region, label), n in cases.items()
     }
 
 
 def _lane_label(decision: Decision) -> str:
     lane = next((l for l in LANES if l.dest == decision.to_warehouse), None)
-    return lane.label if lane else ""
+    return lane_name(lane.label) if lane else ""
 
 
 #: E-commerce stock sent back to wholesale (external requests only; boss.py).
@@ -169,12 +201,16 @@ BLOCKED_REASON_ZH = {
     BLOCKED_NO_LOCK: "批发仓没有已锁现货可调",
     BLOCKED_NOTHING_LOCKABLE: "批发仓没有可锁库存（现货+期货）",
 }
+BLOCKED_REASON_EN = {
+    BLOCKED_NO_LOCK: "No locked stock in the wholesale warehouse to move",
+    BLOCKED_NOTHING_LOCKABLE: "Nothing lockable in the wholesale warehouse (on hand + expected)",
+}
 
 
 def blocked_reason_zh(reason: Optional[str]) -> str:
     if not reason:
         return ""
-    return BLOCKED_REASON_ZH.get(reason, reason)
+    return tr(BLOCKED_REASON_ZH.get(reason, reason), BLOCKED_REASON_EN.get(reason, reason))
 
 
 def px_reason_zh(cases: int) -> str:
@@ -182,8 +218,9 @@ def px_reason_zh(cases: int) -> str:
     moved/locked, but not from `blocked_reason` — the source itself is too
     thin to matter even fully drained (see rules/priority.py). Takes the
     case count so the reader can see it wasn't nothing, just not enough."""
-    moved = f"已执行 {cases:,} 箱" if cases else "已执行部分库存"
-    return f"{moved}，但源头总量不足一周需求，即使全部提出/锁定也无济于事（PX）"
+    moved = tr(f"已执行 {cases:,} 箱", f"{cases:,} cases done") if cases else tr("已执行部分库存", "part of the stock done")
+    return tr(f"{moved}，但源头总量不足一周需求，即使全部提出/锁定也无济于事（PX）",
+              f"{moved}, but the whole source is under a week of demand; moving or locking all of it won't help (PX)")
 
 
 def _md(iso: str) -> str:
@@ -202,16 +239,21 @@ def listing_alert_zh(decision: Decision) -> str:
     gap = decision.details.get("stockout_gap_days")
     arrival = decision.arrival_date or ""
     if not arrival or gap is None:
-        return "期货晚于现有覆盖到货，请调整直播间 listing"
+        return tr("期货晚于现有覆盖到货，请调整直播间 listing",
+                  "Expected stock lands after current cover runs out; adjust the live-stream listing")
     stockout = stockout_date(arrival, gap)
-    return f"期货 {_md(arrival)} 到货，预计 {_md(stockout)} 起断货约 {gap:,.0f} 天，请调整直播间 listing"
+    return tr(f"期货 {_md(arrival)} 到货，预计 {_md(stockout)} 起断货约 {gap:,.0f} 天，请调整直播间 listing",
+              f"Expected stock lands {_md(arrival)}; out of stock from {_md(stockout)} for about {gap:,.0f} days. "
+              "Adjust the live-stream listing")
 
 
 def listing_alert_text_zh(alert: ListingAlert) -> str:
     """Same warning, for one rolled-up `ListingAlert` row."""
-    return (
+    return tr(
         f"预计 {_md(alert.stockout_date)} 起断货约 {alert.stockout_gap_days:,.0f} 天，"
-        f"期货 {_md(alert.arrival_date)} 到货，请调整直播间 listing"
+        f"期货 {_md(alert.arrival_date)} 到货，请调整直播间 listing",
+        f"Out of stock from {_md(alert.stockout_date)} for about {alert.stockout_gap_days:,.0f} days; "
+        f"expected stock lands {_md(alert.arrival_date)}. Adjust the live-stream listing",
     )
 
 
@@ -228,19 +270,20 @@ def chinese_action(decision: Decision) -> str:
     site = SITE_ZH.get(decision.from_warehouse or "")
     if not site:
         return ""
+    site_en = SITE_EN.get(decision.from_warehouse or "", site)
 
     if decision.action == REPLENISH_RETAIL:
-        return f"{site}{TRANSFER_ZH}"
+        return tr(f"{site}{TRANSFER_ZH}", f"{site_en} {TRANSFER_EN}")
 
     if decision.action == LOCK_STOCK:
         pool = POOL_ZH.get(decision.source_pool or "")
-        return f"{site}{pool}" if pool else ""
+        return tr(f"{site}{pool}", f"{site_en} {POOL_EN[decision.source_pool]}") if pool else ""
 
     if decision.action == RELEASE_LOCK:
-        return f"{site}{RELEASE_ZH}"
+        return tr(f"{site}{RELEASE_ZH}", f"{site_en} {RELEASE_EN}")
 
     if decision.action == RETURN_TO_WHOLESALE:
-        return f"{site}电商仓退回批发仓"
+        return tr(f"{site}电商仓退回批发仓", f"{site_en} e-com → wholesale")
 
     if decision.action == CROSS_REGION:
         return _lane_label(decision)

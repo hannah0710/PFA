@@ -33,6 +33,7 @@ Tier: P0 when the destination has under 14 days, else P1.
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.tools.restock.models import Decision, ProductRow
 from pfa_tools.tools.restock.rules.base import RuleContext
 from pfa_tools.tools.restock.rules.cases import round_down_to_cases
@@ -86,6 +87,15 @@ ORIGIN_ALIASES = {
 def with_aliases(names) -> frozenset:
     names = {n.strip().lower() for n in names if n.strip()}
     return frozenset(names | {a for n in names for a in ORIGIN_ALIASES.get(n, ())})
+
+
+#: A lane's label in English (the label itself is the Chinese the team uses).
+LANE_EN = {"美东调美西": "East → West", "美西调美东": "West → East"}
+
+
+def lane_name(label: str) -> str:
+    """A lane label in the request's language."""
+    return tr(label, LANE_EN.get(label, label))
 
 
 LANES: tuple[Lane, ...] = (
@@ -207,7 +217,7 @@ class CrossRegionRule:
                 rule_id=self.rule_id,
                 priority="P0" if dest_days < P0_DAYS else "P1",
                 reason=(
-                    f"{lane.label} ({product.origin}): {lane.dest} e-com covers "
+                    f"{lane_name(lane.label)} ({product.origin}): {lane.dest} e-com covers "
                     f"{dest_days:,.1f} days with nothing lockable there; "
                     f"{lane.source} holds {source_stock:,.0f} pcs, "
                     f"{surplus:,.0f} above {lane.keep_days} days — move {take:,} "

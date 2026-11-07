@@ -4,8 +4,8 @@ Defaults are the values the rules were written with, so a run on default
 settings is exactly the CLI's run. The web UI edits these; the CLI uses the
 defaults (or `~/.restock-advisor/settings.json` when present).
 
-Each field carries a Chinese label and help text for the settings page, and a
-range the form enforces. `build_rules` turns a Settings into rule instances.
+Each field carries a Chinese label and help text for the settings page (the
+English is in `EN`), and a range the form enforces. `build_rules` turns a Settings into rule instances.
 """
 
 import json
@@ -15,8 +15,16 @@ from typing import Optional
 from pydantic import BaseModel, Field, model_validator
 
 from pfa_tools.core.config import DATA_DIR
+from pfa_tools.core.i18n import tr
 
 SETTINGS_PATH = DATA_DIR / "restock" / "settings.json"
+
+
+#: The groups' English names (each field's English is in EN below).
+GROUPS_EN = {
+    "需求拆分": "Demand split", "锁定库存转电商仓": "Locked → e-com", "锁货": "Lock stock", "优先级": "Priority",
+    "销售状态": "Sales status", "锁定库存释放": "Release locks", "异地调拨": "Cross-region", "数据检查": "Data checks",
+}
 
 
 def _f(default, label: str, help: str, ge=None, le=None, unit: str = "", group: str = ""):
@@ -24,7 +32,8 @@ def _f(default, label: str, help: str, ge=None, le=None, unit: str = "", group: 
         default,
         ge=ge,
         le=le,
-        json_schema_extra={"label": label, "help": help, "unit": unit, "group": group},
+        json_schema_extra={"label": label, "help": help, "unit": unit, "group": group,
+                           "group_en": GROUPS_EN.get(group, group)},
     )
 
 
@@ -77,11 +86,11 @@ class Settings(BaseModel):
     @model_validator(mode="after")
     def _consistent(self):
         if self.transfer_p0_days > self.transfer_p1_days:
-            raise ValueError("转电商仓 P0 天数不能大于 P1 天数")
+            raise ValueError(tr("转电商仓 P0 天数不能大于 P1 天数", "Transfer P0 days can't exceed P1 days"))
         if self.lock_p0_days > self.lock_p1_days:
-            raise ValueError("锁货 P0 天数不能大于 P1 天数")
+            raise ValueError(tr("锁货 P0 天数不能大于 P1 天数", "Lock P0 days can't exceed P1 days"))
         if self.release_keep_days >= self.release_trigger_days:
-            raise ValueError("2b 保留天数必须小于触发天数")
+            raise ValueError(tr("2b 保留天数必须小于触发天数", "2b keep days must be under the trigger days"))
         return self
 
     @property
@@ -98,11 +107,132 @@ class Settings(BaseModel):
         }
 
 
+#: Each field's (label, help) in English, for a page asked in English.
+EN = {
+    "nj_share": (
+        "East share of demand",
+        "How much of national demand is the East (NJ); West = 1 − East.",
+    ),
+    "min_region_daily_sales": (
+        "No lock / transfer below regional daily sales",
+        "After splitting by the share above, a region whose 7-day average daily sales is below this gets no lock, e-com transfer or cross-region transfer in (bundles count as sets, flavours as the whole style). 0 means no limit.",
+    ),
+    "heller_cover_days": (
+        "Heller e-com cover days",
+        "How many days of sales Heller e-com on hand + inbound should cover; short means transfer from locked stock.",
+    ),
+    "ca_cover_days": (
+        "CA e-com cover days",
+        "How many days of sales CA e-com on hand + inbound should cover.",
+    ),
+    "lock_cover_days": (
+        "Lock cover target",
+        "How many days of sales e-com on hand + inbound + all locks should cover; short means lock more.",
+    ),
+    "expected_max_overdue_days": (
+        "Stop locking expected stock overdue by",
+        "Expected stock this many days past its arrival date and not in the warehouse (and expected stock in Receiving) isn't locked; it goes to the hints.",
+    ),
+    "transfer_p0_days": (
+        "Transfer P0: cover under",
+        "E-com cover below this is P0.",
+    ),
+    "transfer_p1_days": (
+        "Transfer P1: cover under",
+        "Below this is P1; the rest P2.",
+    ),
+    "lock_p0_days": (
+        "Lock P0: cover under",
+        "Lock cover below this is P0.",
+    ),
+    "lock_p1_days": (
+        "Lock P1: cover under",
+        "Below this is P1; the rest P2.",
+    ),
+    "px_supply_days": (
+        "PX: source lasts under",
+        "If the whole source can't cover this many days of sales, it's PX (moved to Attention).",
+    ),
+    "delisted_ratio": (
+        "Maybe delisted: recent sales ≤",
+        "Last day's sales (two days running once recorded) at or under this share of the 7-day average means maybe delisted.",
+    ),
+    "slowing_ratio": (
+        "Slowing: 2-day average ≤",
+        "A 2-day average at or under this share of the 7-day average means slowing.",
+    ),
+    "surging_ratio": (
+        "New / surging: 2-day average ≥",
+        "A 2-day average at this multiple of the 7-day average or more means surging.",
+    ),
+    "min_weekly_cases": (
+        "Minimum weekly sales for a status",
+        "Products selling fewer cases than this in 7 days get no status and use the 7-day average.",
+    ),
+    "release_wholesale_out_keep_days": (
+        "2a wholesale out: e-com keeps",
+        "When wholesale is out with wholesale orders waiting, e-com keeps this many days; the rest is released.",
+    ),
+    "order_max_overdue_days": (
+        "2a ignore orders overdue by",
+        "Unconfirmed orders planned to ship this many days or more before today are taken as never confirming.",
+    ),
+    "release_trigger_days": (
+        "2b overstock trigger",
+        "Release when locks last more than this many days at max(30-day, 7-day, 2-day) average.",
+    ),
+    "release_keep_days": (
+        "2b overstock keeps",
+        "After a 2b release, keep this many days.",
+    ),
+    "cross_top_n": (
+        "Cross-region for the top N sellers only",
+        "By 7-day sales rank (jewelry excluded).",
+    ),
+    "east_west_dest_short_days": (
+        "East → West: West short of",
+        "Consider a transfer only when West e-com has less than this many days.",
+    ),
+    "east_west_source_keep_days": (
+        "East → West: East keeps",
+        "East keeps at least this many days; only the rest can move.",
+    ),
+    "east_west_fill_days": (
+        "East → West: fill to",
+        "Fill West up to this many days of use.",
+    ),
+    "east_west_origins": (
+        "East → West: origins",
+        "Origin names in English, comma-separated.",
+    ),
+    "west_east_dest_short_days": (
+        "West → East: East short of",
+        "Consider a transfer only when East e-com has less than this many days.",
+    ),
+    "west_east_source_keep_days": (
+        "West → East: West keeps",
+        "West keeps at least this many days; only the rest can move.",
+    ),
+    "west_east_fill_days": (
+        "West → East: fill to",
+        "Fill East up to this many days of use.",
+    ),
+    "west_east_origins": (
+        "West → East: origins",
+        "Origin names in English, comma-separated.",
+    ),
+    "stale_share": (
+        "Sales not refreshed at",
+        "Warn that sales weren't refreshed when this share of products have exactly the same sales as the previous pull.",
+    ),
+}
+
 def fields_by_group() -> list[tuple[str, list[tuple[str, dict]]]]:
     """[(group, [(field name, meta), ...]), ...] in declaration order."""
     groups: dict[str, list] = {}
     for name, info in Settings.model_fields.items():
         extra = dict(info.json_schema_extra or {})
+        extra["label_en"], extra["help_en"] = EN.get(name, ("", ""))
         groups.setdefault(extra.get("group", ""), []).append((name, extra))
     return list(groups.items())
 

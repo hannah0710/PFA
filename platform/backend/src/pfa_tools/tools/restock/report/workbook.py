@@ -1,5 +1,6 @@
 """The xlsx deliverable: actions, the washed data, and a run manifest."""
 
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Sequence, Union
@@ -8,6 +9,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from pfa_tools.core.i18n import tr
+from pfa_tools.tools.restock.boss import source_name
 from pfa_tools.tools.restock.models import Decision, ProductRow
 from pfa_tools.tools.restock.products import display_code
 from pfa_tools.tools.restock.report.labels import (
@@ -75,6 +78,9 @@ _WAREHOUSE_METRICS: list[tuple[str, str]] = [
 ]
 
 #: Leading per-product columns, as (label, accessor, number format).
+#: The Chinese lead-column headers in English.
+_LEAD_EN = {"销售状态": "Sales status", "需求日均": "Demand / day", "需求依据": "Demand basis"}
+
 _LEAD_COLUMNS: list[tuple[str, str, Optional[str]]] = [
     ("Rank", "_rank", _INT),
     ("SKU", "sku", None),
@@ -138,16 +144,17 @@ def write_workbook(
         workbook.create_sheet("Attention"), priorities, products,
         cross_region_notes_zh(decisions),
     )
-    _write_listing(workbook.create_sheet("Listing 调整"), listing, products)
-    _write_hints(workbook.create_sheet("提示"), hints, products)
+    listing_sheet, hints_sheet = tr("Listing 调整", "Listing"), tr("提示", "Hints")
+    _write_listing(workbook.create_sheet(listing_sheet), listing, products)
+    _write_hints(workbook.create_sheet(hints_sheet), hints, products)
     _write_products(workbook.create_sheet("Top Sellers"), products, warehouses)
     _write_manifest(workbook.create_sheet("Run Info"), manifest)
 
     # People work in 货号 (the wholesale number), not the retail SKU: relabel
     # every SKU column, keeping the retail SKU alongside where it helps match.
     for name, header_row, keep_retail in (
-        ("Actions", 1, True), ("Attention", 1, False), ("Listing 调整", 1, False),
-        ("提示", 1, False), ("Top Sellers", 1, True),
+        ("Actions", 1, True), ("Attention", 1, False), (listing_sheet, 1, False),
+        (hints_sheet, 1, False), ("Top Sellers", 1, True),
     ):
         _apply_codes(workbook[name], codes or {}, header_row, keep_retail)
 
@@ -156,17 +163,24 @@ def write_workbook(
     return path
 
 
+def _flavours(sku: str) -> str:
+    """A flavour family's label ("60140（2 口味，按 GREY 计）", see units.py) in
+    the request's language; any other SKU as is."""
+    en = re.sub(r"（(\d+) 口味，按 (.+?) 计）", r" (\1 flavours, as \2)", sku)
+    return tr(sku, re.sub(r"（(\d+) 口味）", r" (\1 flavours)", en))
+
+
 def _apply_codes(sheet, codes: dict, header_row: int, keep_retail: bool) -> None:
     col = next(
         (c.column for c in sheet[header_row] if c.value == "SKU"), None
     )
     if col is None:
         return
-    sheet.cell(row=header_row, column=col, value="货号")
+    sheet.cell(row=header_row, column=col, value=tr("货号", "Code"))
     first = header_row + (2 if sheet.title == "Top Sellers" else 1)
     extra = sheet.max_column + 1 if keep_retail else None
     if extra:
-        _style_header(sheet.cell(row=header_row, column=extra, value="电商 SKU"))
+        _style_header(sheet.cell(row=header_row, column=extra, value=tr("电商 SKU", "E-com SKU")))
         sheet.column_dimensions[get_column_letter(extra)].width = 24
     for row in range(first, sheet.max_row + 1):
         cell = sheet.cell(row=row, column=col)
@@ -175,7 +189,7 @@ def _apply_codes(sheet, codes: dict, header_row: int, keep_retail: bool) -> None
         retail = cell.value
         cell.value = display_code(retail, codes)
         if extra:
-            sheet.cell(row=row, column=extra, value=retail)
+            sheet.cell(row=row, column=extra, value=_flavours(retail))
 
 
 def _write_actions(
@@ -197,7 +211,7 @@ def _write_actions(
         ("Action", "action", None, 20),
         # Chinese header to match its contents — the column exists for the
         # people who execute these in the ERP.
-        ("操作类型", "_zh", None, 24),
+        (tr("操作类型", "Operation"), "_zh", None, 24),
         # A viable decision can still be PX (see rules/priority.py) — cli.py
         # filters those out before calling `write_workbook`, so in the real
         # report this column only ever reads P0/P1/P2 and a PX gap lands on
@@ -207,12 +221,12 @@ def _write_actions(
         ("Priority", "_priority", None, 9),
         # Who asked: the rules, or the boss's list (boss.py) — and what the
         # system had proposed when the boss overrode it.
-        ("来源", "source", None, 9),
-        ("系统建议 (pcs)", "system_quantity", _INT, 13),
-        ("备注", "note", None, 36),
+        (tr("来源", "Source"), "_source", None, 9),
+        (tr("系统建议 (pcs)", "System suggested (pcs)"), "system_quantity", _INT, 13),
+        (tr("备注", "Note"), "note", None, 36),
         ("Sales Rank", "sales_rank", _INT, 11),
-        ("销售状态", "_status", None, 11),
-        ("需求依据", "_basis", None, 11),
+        (tr("销售状态", "Sales status"), "_status", None, 11),
+        (tr("需求依据", "Demand basis"), "_basis", None, 11),
         ("From WH", "from_warehouse", None, 13),
         ("To WH", "to_warehouse", None, 13),
         ("Order Qty", "quantity", _INT, 11),
@@ -227,7 +241,7 @@ def _write_actions(
         ("Check", "_review", None, 8),
         # For the live-stream team: set only when the lock leans on a shipment
         # that lands after cover runs out (see rules/lock_cover.py).
-        ("直播提示", "_listing", None, 44),
+        (tr("直播提示", "Live-stream note"), "_listing", None, 44),
         ("Reason", "reason", None, 70),
         ("Rule", "rule_id", None, 17),
     ]
@@ -258,6 +272,8 @@ def _write_actions(
                 value = case_packs.get(decision.product_id)
             elif attr == "_zh":
                 value = chinese_action(decision)
+            elif attr == "_source":
+                value = source_name(decision.source)
             elif attr == "_priority":
                 value = priority_for_decision(decision, priority_index)
             elif attr == "_review":
@@ -397,7 +413,7 @@ def _write_attention(
 
 
 def _with_note(reason: str, note: Optional[str]) -> str:
-    return f"{reason}；{note}" if note else reason
+    return f"{reason}{tr('；', '; ')}{note}" if note else reason
 
 
 def _write_hints(
@@ -408,14 +424,14 @@ def _write_hints(
     movement on the Actions sheet."""
     descriptions = {p.product_id: p.name for p in products}
     columns: list[tuple[str, str, Optional[str], int]] = [
-        ("类型", "_type", None, 12),
+        (tr("类型", "Type"), "_type", None, 12),
         ("SKU", "sku", None, 18),
         ("Description", "_description", None, 44),
         ("Sales Rank", "sales_rank", _INT, 11),
         ("Region", "_region", None, 12),
-        ("已锁定 (pcs)", "locked", _INT, 13),
-        ("建议释放 (pcs)", "suggested_release", _INT, 14),
-        ("提示", "_text", None, 70),
+        (tr("已锁定 (pcs)", "Locked (pcs)"), "locked", _INT, 13),
+        (tr("建议释放 (pcs)", "Suggested release (pcs)"), "suggested_release", _INT, 14),
+        (tr("提示", "Hint"), "_text", None, 70),
     ]
     for index, (label, _, _, _) in enumerate(columns, start=1):
         _style_header(sheet.cell(row=1, column=index, value=label))
@@ -461,12 +477,12 @@ def _write_listing(
         ("Region", "region", None, 8),
         ("From WH", "_warehouses", None, 20),
         ("Cover Days", "cover_days", _DEC, 11),
-        ("预计断货日", "stockout_date", None, 13),
-        ("期货到货日", "arrival_date", None, 13),
-        ("断货天数", "stockout_gap_days", _DEC, 10),
-        ("晚到期货锁定 (pcs)", "quantity", _INT, 16),
+        (tr("预计断货日", "Est. stockout"), "stockout_date", None, 13),
+        (tr("期货到货日", "Expected arrival"), "arrival_date", None, 13),
+        (tr("断货天数", "Stockout days"), "stockout_gap_days", _DEC, 10),
+        (tr("晚到期货锁定 (pcs)", "Late expected locked (pcs)"), "quantity", _INT, 16),
         ("Cases", "cases", _INT, 8),
-        ("直播提示", "_text", None, 60),
+        (tr("直播提示", "Live-stream note"), "_text", None, 60),
     ]
     for index, (label, _, _, _) in enumerate(columns, start=1):
         _style_header(sheet.cell(row=1, column=index, value=label))
@@ -505,6 +521,7 @@ def _write_products(
     # Two header rows: metric group on top, warehouse underneath. 44 warehouse
     # columns are unreadable otherwise.
     for index, (label, _, _) in enumerate(_LEAD_COLUMNS, start=1):
+        label = tr(label, _LEAD_EN.get(label, label))
         cell = sheet.cell(row=1, column=index, value=label)
         _style_header(cell)
         sheet.merge_cells(start_row=1, start_column=index, end_row=2, end_column=index)

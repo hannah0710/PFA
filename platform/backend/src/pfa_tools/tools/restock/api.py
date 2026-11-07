@@ -19,6 +19,7 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 
 from pfa_tools.core import jobs
+from pfa_tools.core.i18n import field, lang, tr
 from pfa_tools.integrations.pfa.auth import tokens
 from pfa_tools.integrations.pfa.client import PfaApiError
 from pfa_tools.tools.restock import boss, config, pending, pipeline, release_orders, same_product
@@ -44,38 +45,45 @@ from pfa_tools.tools.restock.wash import thumbnail_url
 router = APIRouter(prefix="/api/restock", tags=["restock"])
 TOOL = "restock"
 
+#: (key, Chinese, English, action) — the operation tabs on 操作清单.
 TABS = [
-    ("transfer", "锁定库存转电商仓", "REPLENISH_RETAIL"),
-    ("lock", "锁货", "LOCK_STOCK"),
-    ("release", "锁定库存释放", "RELEASE_LOCK"),
-    ("cross", "异地调拨", "CROSS_REGION_TRANSFER"),
-    ("return", "电商仓退回批发仓", "RETURN_TO_WHOLESALE"),
+    ("transfer", "锁定库存转电商仓", "Locked → e-com", "REPLENISH_RETAIL"),
+    ("lock", "锁货", "Lock stock", "LOCK_STOCK"),
+    ("release", "锁定库存释放", "Release locks", "RELEASE_LOCK"),
+    ("cross", "异地调拨", "Cross-region", "CROSS_REGION_TRANSFER"),
+    ("return", "电商仓退回批发仓", "E-com → wholesale", "RETURN_TO_WHOLESALE"),
 ]
-ACTION_TAB = {action: key for key, _, action in TABS}
+ACTION_TAB = {action: key for key, _, _, action in TABS}
+
+
+def tab_labels() -> dict[str, str]:
+    """tab key → its label in the request's language."""
+    return {key: tr(zh, en) for key, zh, en, _ in TABS}
+
 
 #: Warehouse filter on 操作清单 — where the operation is carried out.
-WAREHOUSES = [("NJ(Ethel)", "Ethel"), ("NJ(Heller)", "Heller"), ("CA", "洛杉矶")]
+WAREHOUSES = [("NJ(Ethel)", "Ethel", "Ethel"), ("NJ(Heller)", "Heller", "Heller"), ("CA", "洛杉矶", "LA")]
 
 VERDICT_ZH = {
-    "dc temu": "DC Temu 已剔除",
-    "overdue": "逾期太久已剔除",
-    "low price": "价格过低已剔除",
-    "counted": "计入",
-    "counted, price unknown": "计入（价格未知）",
+    "dc temu": ("DC Temu 已剔除", "DC Temu, dropped"),
+    "overdue": ("逾期太久已剔除", "Overdue too long, dropped"),
+    "low price": ("价格过低已剔除", "Price too low, dropped"),
+    "counted": ("计入", "Counted"),
+    "counted, price unknown": ("计入（价格未知）", "Counted (price unknown)"),
 }
 
 DETAIL_LABELS = {
-    "cover_days": "当前覆盖天数",
-    "required_days": "目标天数",
-    "daily_demand": "区域日需求（件/天）",
-    "available": "现有（件）",
-    "required": "需要（件）",
-    "shortfall": "缺口（件）",
-    "need_cases": "缺口（箱）",
-    "unfilled": "仍未补上（件）",
-    "source_available": "来源可用（件）",
-    "arrival_days": "期货几天后到",
-    "stockout_gap_days": "断货天数",
+    "cover_days": ("当前覆盖天数", "Cover now (days)"),
+    "required_days": ("目标天数", "Target (days)"),
+    "daily_demand": ("区域日需求（件/天）", "Regional demand (pcs/day)"),
+    "available": ("现有（件）", "Available (pcs)"),
+    "required": ("需要（件）", "Required (pcs)"),
+    "shortfall": ("缺口（件）", "Short (pcs)"),
+    "need_cases": ("缺口（箱）", "Short (cases)"),
+    "unfilled": ("仍未补上（件）", "Still short (pcs)"),
+    "source_available": ("来源可用（件）", "Source available (pcs)"),
+    "arrival_days": ("期货几天后到", "Expected stock lands in (days)"),
+    "stockout_gap_days": ("断货天数", "Out-of-stock days"),
 }
 
 
@@ -119,9 +127,9 @@ def pick_day(d: Optional[str]) -> str:
     if d in available:
         return d
     if d:
-        raise HTTPException(404, f"没有 {d} 的数据")
+        raise HTTPException(404, tr(f"没有 {d} 的数据", f"No data for {d}"))
     if not available:
-        raise HTTPException(404, "还没有数据")
+        raise HTTPException(404, tr("还没有数据", "No data yet"))
     return available[0]
 
 
@@ -129,10 +137,10 @@ def day_settings(day: str) -> tuple[Settings, str]:
     snap = out_dir() / day / "settings.json"
     if snap.exists():
         try:
-            return Settings.model_validate_json(snap.read_text(encoding="utf-8")), "当时的参数快照"
+            return Settings.model_validate_json(snap.read_text(encoding="utf-8")), tr("当时的参数快照", "the settings snapshot of that day")
         except ValidationError:
             pass
-    return settings_mod.load(), "当前参数"
+    return settings_mod.load(), tr("当前参数", "the current settings")
 
 
 def boss_path(day: str) -> Path:
@@ -147,7 +155,8 @@ def view(day: str) -> View:
         (raw_dir / f).stat().st_mtime if (raw_dir / f).exists() else 0
         for f in ("rows.json", pending.FILE, release_orders.FILE, "products.json")
     )
-    key = (day, s.model_dump_json(), mtimes, text)
+    # Notes and labels are worded in the request's language, so it's part of the key.
+    key = (day, s.model_dump_json(), mtimes, text, lang())
     with _cache_lock:
         if key not in _cache:
             result = pipeline.compute(pipeline.load(raw_dir), s)
@@ -183,7 +192,7 @@ def _with_release_orders(decisions: list, raw_dir: Path, result, wholesale_of: d
             out.append(d)
             continue
         text = release_orders.describe(plan)
-        out.append(d.model_copy(update={"note": "；".join(x for x in (d.note, text) if x)}))
+        out.append(d.model_copy(update={"note": tr("；", "; ").join(x for x in (d.note, text) if x)}))
     return out
 
 
@@ -233,7 +242,7 @@ def decision_rows(v: View) -> list[dict]:
             "note": d.note,
             "listing": listing_alert_zh(d),
             "reason": d.reason,
-            "details": [[DETAIL_LABELS[k], _num(x)] for k, x in d.details.items() if k in DETAIL_LABELS],
+            "details": [[tr(*DETAIL_LABELS[k]), _num(x)] for k, x in d.details.items() if k in DETAIL_LABELS],
         })
     rows.sort(key=lambda r: (RANK.get(r["tier"], 9), -(r["quantity"] or 0)))
     return rows
@@ -241,10 +250,11 @@ def decision_rows(v: View) -> list[dict]:
 
 def summary(v: View, rows: list[dict]) -> dict:
     by_tab = {}
-    for key, label, _ in TABS:
+    labels = tab_labels()
+    for key, _, _, _ in TABS:
         mine = [r for r in rows if r["tab"] == key]
         by_tab[key] = {
-            "label": label,
+            "label": labels[key],
             "count": len(mine),
             "cases": sum(r["cases"] or 0 for r in mine),
             "pcs": sum(r["quantity"] or 0 for r in mine),
@@ -271,8 +281,8 @@ def meta() -> dict:
     running = jobs.running(TOOL)
     return {
         "days": days(),
-        "tabs": [{"key": k, "label": label} for k, label, _ in TABS],
-        "warehouses": [{"code": c, "name": n} for c, n in WAREHOUSES],
+        "tabs": [{"key": k, "label": label} for k, label in tab_labels().items()],
+        "warehouses": [{"code": c, "name": tr(zh, en)} for c, zh, en in WAREHOUSES],
         "job": running.as_dict() if running else None,
         "logged_in": tokens.logged_in,
     }
@@ -294,7 +304,8 @@ def overview(d: Optional[str] = None) -> dict:
         "notes": list(r.notes),
         "pending": _pending_summary(v),
         "order_verdicts": [
-            {"label": VERDICT_ZH.get(k, k), "count": n} for k, n in (r.order_verdicts or Counter()).most_common()
+            {"label": tr(*VERDICT_ZH[k]) if k in VERDICT_ZH else k, "count": n}
+            for k, n in (r.order_verdicts or Counter()).most_common()
         ],
     }
 
@@ -392,7 +403,7 @@ def attention(d: Optional[str] = None) -> dict:
     gaps = [
         {
             "code": display_code(a.sku, codes), "name": a.description, "region": a.region,
-            "type": "转电商仓" if a.type == "Transfer" else "锁货", "tier": a.priority,
+            "type": tr("转电商仓", "Transfer") if a.type == "Transfer" else tr("锁货", "Lock"), "tier": a.priority,
             "sales_rank": a.sales_rank, "gap": a.gap, "cover_days": a.cover_days, "reason": a.reason,
         }
         for a in _attention_views(v.result.priorities, descriptions, cross_region_notes_zh(v.decisions))
@@ -415,11 +426,14 @@ def attention(d: Optional[str] = None) -> dict:
 
 def _lists() -> list[list[str]]:
     return [
-        ["同款合并", "；".join(" = ".join(g) for g in same_product.GROUPS)],
-        ["排除的分类", "Jewelry（饰品）"],
-        ["电商专用前缀（不释放）", "OL"],
-        ["DC Temu 客户 code", config.DC_TEMU_CUSTOMER_CODE],
-        ["仓库 → 地区", "；".join(f"{k} → {'美东' if r == 'NJ' else '美西'}" for k, r in config.ORDER_WAREHOUSE_REGION.items())],
+        [tr("同款合并", "Same product merged"), tr("；", "; ").join(" = ".join(g) for g in same_product.GROUPS)],
+        [tr("排除的分类", "Excluded category"), tr("Jewelry（饰品）", "Jewelry")],
+        [tr("电商专用前缀（不释放）", "E-com-only prefix (never released)"), "OL"],
+        [tr("DC Temu 客户 code", "DC Temu customer code"), config.DC_TEMU_CUSTOMER_CODE],
+        [tr("仓库 → 地区", "Warehouse → region"), tr("；", "; ").join(
+            f"{k} → " + (tr("美东", "East") if r == "NJ" else tr("美西", "West"))
+            for k, r in config.ORDER_WAREHOUSE_REGION.items()
+        )],
     ]
 
 
@@ -429,8 +443,8 @@ def get_settings() -> dict:
         "current": settings_mod.load().model_dump(),
         "defaults": Settings().model_dump(),
         "groups": [
-            {"group": g, "fields": [{"name": n, **meta} for n, meta in fields]}
-            for g, fields in settings_mod.fields_by_group()
+            {"group": field(fields[0][1])["group"], "fields": [{"name": n, **field(meta)} for n, meta in fields]}
+            for _, fields in settings_mod.fields_by_group()
         ],
         "lists": _lists(),
     }
@@ -472,7 +486,9 @@ def trial(body: dict = Body(...), d: Optional[str] = None) -> dict:
     before = pipeline.compute(raw, day_settings(day)[0])
     after = pipeline.compute(raw, draft)
     rows = []
-    for _, label, action in TABS:
+    labels = tab_labels()
+    for key, _, _, action in TABS:
+        label = labels[key]
         b = [x for x in before.decisions if x.action == action]
         a = [x for x in after.decisions if x.action == action]
         bs = {display_code(x.sku, before.codes) for x in b}
@@ -559,23 +575,24 @@ def export(
             for name in list(book.sheetnames):
                 if name not in ("Actions", "Run Info"):
                     del book[name]
-            info = book.create_sheet("筛选条件", 1)
-            wh_names = dict(WAREHOUSES)
-            tab_names = {k: label for k, label, _ in TABS}
+            info = book.create_sheet(tr("筛选条件", "Filters"), 1)
+            wh_names = {c: tr(zh, en) for c, zh, en in WAREHOUSES}
+            tab_names = tab_labels()
+            sep = tr("、", ", ")
             for row in (
-                ("数据日期", day),
-                ("仓库", "、".join(wh_names.get(x, x) for x in wh) or "全部仓库"),
-                ("操作", "、".join(tab_names.get(x, x) for x in tab) or "全部操作"),
-                ("优先级", "全部" if all else "只看 P0 / P1"),
-                ("来源", "只看外部需求" if only_boss else "全部来源"),
-                ("条数", len(decisions)),
+                (tr("数据日期", "Data date"), day),
+                (tr("仓库", "Warehouse"), sep.join(wh_names.get(x, x) for x in wh) or tr("全部仓库", "All warehouses")),
+                (tr("操作", "Operation"), sep.join(tab_names.get(x, x) for x in tab) or tr("全部操作", "All operations")),
+                (tr("优先级", "Priority"), tr("全部", "All") if all else tr("只看 P0 / P1", "P0 / P1 only")),
+                (tr("来源", "Source"), tr("只看外部需求", "External requests only") if only_boss else tr("全部来源", "All sources")),
+                (tr("条数", "Rows"), len(decisions)),
             ):
                 info.append(list(row))
             info.column_dimensions["A"].width = 12
             info.column_dimensions["B"].width = 40
             book.save(path)
         data = path.read_bytes()
-    name = f"restock-{day}-当前清单.xlsx" if scope == "filtered" else f"restock-{day}.xlsx"
+    name = f"restock-{day}-" + tr("当前清单", "current-list") + ".xlsx" if scope == "filtered" else f"restock-{day}.xlsx"
     return Response(
         data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -588,7 +605,7 @@ def export(
 
 def _pull(job: jobs.Job) -> str:
     today = date.today().isoformat()
-    job.progress("登录（请在弹出的 Chrome 窗口里登录）")
+    job.progress(tr("登录（请在弹出的 Chrome 窗口里登录）", "Logging in (sign in in the Chrome window that opens)"))
     token = tokens.get()
     s = settings_mod.load()
     try:
@@ -596,7 +613,7 @@ def _pull(job: jobs.Job) -> str:
     except PfaApiError as exc:
         if exc.is_auth_error:
             tokens.forget()
-            raise RuntimeError("登录已失效，请重新拉取（会再弹出登录窗口）。") from exc
+            raise RuntimeError(tr("登录已失效，请重新拉取（会再弹出登录窗口）。", "The login expired; pull again (the login window opens again).")) from exc
         raise
     settings_mod.snapshot(s, out_dir() / today)
     with _cache_lock:
@@ -605,7 +622,7 @@ def _pull(job: jobs.Job) -> str:
     try:
         _pull_release_orders(today, job, keep_previous=False)
     except Exception as exc:  # the pull itself is saved; this can be redone from the page
-        job.message = f"释放订单没查到：{exc}"
+        job.message = tr(f"释放订单没查到：{exc}", f"Release orders weren't looked up: {exc}")
     return today
 
 
@@ -613,7 +630,7 @@ def _pull_pending(day: str, job: jobs.Job) -> str:
     """Only the Wait Auditing online orders, for an already pulled day."""
     from pfa_tools.tools.restock.client import RestockClient
 
-    job.progress("登录（请在弹出的 Chrome 窗口里登录）")
+    job.progress(tr("登录（请在弹出的 Chrome 窗口里登录）", "Logging in (sign in in the Chrome window that opens)"))
     token = tokens.get()
     try:
         with RestockClient(token) as client:
@@ -628,7 +645,7 @@ def _pull_pending(day: str, job: jobs.Job) -> str:
     except PfaApiError as exc:
         if exc.is_auth_error:
             tokens.forget()
-            raise RuntimeError("登录已失效，请重新刷新（会再弹出登录窗口）。") from exc
+            raise RuntimeError(tr("登录已失效，请重新刷新（会再弹出登录窗口）。", "The login expired; refresh again (the login window opens again).")) from exc
         raise
     with _cache_lock:
         _cache.clear()
@@ -643,7 +660,7 @@ def _pull_release_orders(day: str, job: jobs.Job, keep_previous: bool = True) ->
     from pfa_tools.tools.restock.client import RestockClient
 
     codes = release_codes(view(day))
-    job.progress("登录（请在弹出的 Chrome 窗口里登录）")
+    job.progress(tr("登录（请在弹出的 Chrome 窗口里登录）", "Logging in (sign in in the Chrome window that opens)"))
     token = tokens.get()
     try:
         with RestockClient(token) as client:
@@ -660,7 +677,7 @@ def _pull_release_orders(day: str, job: jobs.Job, keep_previous: bool = True) ->
     except PfaApiError as exc:
         if exc.is_auth_error:
             tokens.forget()
-            raise RuntimeError("登录已失效，请重新点一次（会再弹出登录窗口）。") from exc
+            raise RuntimeError(tr("登录已失效，请重新点一次（会再弹出登录窗口）。", "The login expired; click again (the login window opens again).")) from exc
         raise
     with _cache_lock:
         _cache.clear()
@@ -673,7 +690,7 @@ def fetch_release_orders(body: dict = Body(...)) -> dict:
     running = jobs.running(TOOL)
     if running:
         return running.as_dict()
-    return jobs.start(TOOL, f"查找 {day} 的释放订单", lambda j: _pull_release_orders(day, j)).as_dict()
+    return jobs.start(TOOL, tr(f"查找 {day} 的释放订单", f"Find release orders for {day}"), lambda j: _pull_release_orders(day, j)).as_dict()
 
 
 @router.post("/pending/fetch")
@@ -682,7 +699,7 @@ def fetch_pending(body: dict = Body(...)) -> dict:
     running = jobs.running(TOOL)
     if running:
         return running.as_dict()
-    return jobs.start(TOOL, f"刷新 {day} 的待审核订单", lambda j: _pull_pending(day, j)).as_dict()
+    return jobs.start(TOOL, tr(f"刷新 {day} 的待审核订单", f"Refresh Wait Auditing orders for {day}"), lambda j: _pull_pending(day, j)).as_dict()
 
 
 @router.post("/fetch")
@@ -690,12 +707,12 @@ def fetch() -> dict:
     running = jobs.running(TOOL)
     if running:
         return running.as_dict()
-    return jobs.start(TOOL, "拉取补货数据", _pull).as_dict()
+    return jobs.start(TOOL, tr("拉取补货数据", "Pull restock data"), _pull).as_dict()
 
 
 @router.get("/jobs/{job_id}")
 def job_status(job_id: str) -> dict:
     job = jobs.get(job_id)
     if job is None:
-        raise HTTPException(404, "没有这个任务")
+        raise HTTPException(404, tr("没有这个任务", "No such job"))
     return job.as_dict()

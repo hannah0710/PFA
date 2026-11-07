@@ -67,12 +67,25 @@ frontend/src/
 
 Tools depend on `core` and `integrations` only, never on each other.
 
+**Language (中文 / EN):** the toggle in the top navigation picks the page
+language, remembered per browser. Page text is written in place as a pair,
+`t('补货建议', 'Restock')` (`frontend/src/lib/i18n.svelte.ts`). Every API call
+carries the language (`X-Lang`, or `?lang=` on download links), and whatever
+the backend words — labels, notes, warnings, settings help, job progress, Excel
+exports — picks its text with `tr(zh, en)` (`core/i18n.py`). Settings fields
+keep their English beside the Chinese (`label_en` / `help_en`, read through
+`core.i18n.field`); warnings saved with a pull stay in Chinese and are shown in
+English by matching their templates (`core.i18n.saved`). Data from biz.pfa.com
+(product, customer, staff names, notes) is shown as is.
+
 **Adding a tool:**
 1. Create `tools/<name>/` with an `api.py` (an `APIRouter` at `/api/<name>`).
 2. Include the router in `api/main.py`.
 3. Add CLI commands under a `typer.Typer` in `cli.py` if the tool needs them.
 4. Add the pages under `frontend/src/routes/<name>/`.
 5. Add a link in `routes/+layout.svelte` and a card on the home page.
+6. Word everything in both languages: `t(zh, en)` in the pages, `tr(zh, en)`
+   in the backend; re-fetch on `onLang` in the tool's page state.
 
 ## 仓库订单履约建议 (`tools/fulfillment/`)
 
