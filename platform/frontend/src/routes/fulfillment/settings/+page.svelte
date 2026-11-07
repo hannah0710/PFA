@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api, type Settings } from '$lib/api/fulfillment';
 	import { ff, load } from '$lib/fulfillment/state.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	let current = $state<Settings>({});
 	let defaults = $state<Settings>({});
@@ -45,23 +46,23 @@
 	}
 
 	function shown(f: { choices?: Record<string, string> }, value: unknown): string {
-		if (typeof value === 'boolean') return value ? '是' : '否';
+		if (typeof value === 'boolean') return value ? t('是', 'yes') : t('否', 'no');
 		if (f.choices && typeof value === 'string') return f.choices[value] ?? value;
 		return String(value);
 	}
 
-	const compare = [
-		['A', 'A 现货已锁足'],
-		['B', 'B 补锁后可发'],
-		['C', 'C 等柜'],
-		['ready', '提柜后可整单'],
-		['containers', '要提的柜'],
-		['orders', '范围内订单']
-	];
+	let compare = $derived([
+		['A', t('A 现货已锁足', 'A fully locked on hand')],
+		['B', t('B 补锁后可发', 'B ships once locked')],
+		['C', t('C 等柜', 'C waiting on containers')],
+		['ready', t('提柜后可整单', 'Whole order after pickup')],
+		['containers', t('要提的柜', 'Containers to pick up')],
+		['orders', t('范围内订单', 'Orders in scope')]
+	]);
 </script>
 
 <svelte:head>
-	<title>设置 — 履约建议</title>
+	<title>{t('设置 — 履约建议', 'Settings — Fulfillment')}</title>
 </svelte:head>
 
 {#if error}<div class="banner error">{error}</div>{/if}
@@ -74,7 +75,7 @@
 			<div style="display:grid;grid-template-columns:minmax(160px,220px) 1fr;gap:var(--space-3);align-items:start;padding:var(--space-2) 0;border-top:1px solid var(--color-divider)">
 				<label for={f.name} style="font-size:13px;padding-top:6px">
 					{f.label}
-					{#if current[f.name] !== defaults[f.name]}<span class="tag tag-accent" style="margin-left:4px">已改</span>{/if}
+					{#if current[f.name] !== defaults[f.name]}<span class="tag tag-accent" style="margin-left:4px">{t('已改', 'Changed')}</span>{/if}
 				</label>
 				<div>
 					{#if typeof defaults[f.name] === 'boolean'}
@@ -89,7 +90,7 @@
 					{:else}
 						<input id={f.name} class="input" style="width:100%;max-width:460px" bind:value={current[f.name]} />
 					{/if}
-					<div class="text-muted small" style="margin-top:4px">{f.help}（默认：{shown(f, defaults[f.name])}）</div>
+					<div class="text-muted small" style="margin-top:4px">{f.help}{t('（默认：', ' (default: ')}{shown(f, defaults[f.name])}{t('）', ')')}</div>
 				</div>
 			</div>
 		{/each}
@@ -97,16 +98,16 @@
 {/each}
 
 <div style="display:flex;gap:var(--space-2);flex-wrap:wrap;margin-top:var(--space-3)">
-	<button class="btn" disabled={!dirty || !ff.result} onclick={tryIt}>试算</button>
-	<button class="btn" disabled={!dirty} onclick={() => run(() => api.saveSettings(current), '已保存，页面已按新设置重算。')}>保存</button>
-	<button class="btn btn-ghost" onclick={() => run(api.resetSettings, '已恢复默认。')}>恢复默认</button>
+	<button class="btn" disabled={!dirty || !ff.result} onclick={tryIt}>{t('试算', 'Try it')}</button>
+	<button class="btn" disabled={!dirty} onclick={() => run(() => api.saveSettings(current), t('已保存，页面已按新设置重算。', 'Saved; the pages are recomputed with the new settings.'))}>{t('保存', 'Save')}</button>
+	<button class="btn btn-ghost" onclick={() => run(api.resetSettings, t('已恢复默认。', 'Defaults restored.'))}>{t('恢复默认', 'Restore defaults')}</button>
 </div>
 
 {#if trial}
 	<div class="card" style="margin-top:var(--space-4)">
-		<div class="card-kicker">试算（未保存）</div>
+		<div class="card-kicker">{t('试算（未保存）', 'Trial (not saved)')}</div>
 		<table class="table">
-			<thead><tr><th></th><th class="num">现在</th><th class="num">试算</th></tr></thead>
+			<thead><tr><th></th><th class="num">{t('现在', 'Now')}</th><th class="num">{t('试算', 'Trial')}</th></tr></thead>
 			<tbody>
 				{#each compare as [k, label]}
 					<tr>

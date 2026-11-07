@@ -3,6 +3,7 @@
 from datetime import date
 from typing import Optional
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.integrations.pfa.auth import tokens
 from pfa_tools.integrations.pfa.client import PfaApiError
 from pfa_tools.tools.pfacom import runs
@@ -16,7 +17,7 @@ def pull(progress: Optional[live.Progress] = None, settings: Optional[Settings] 
     """Log in if needed, pull, save. Returns the run id."""
     settings = settings or settings_mod.load()
     progress = progress or live._noop
-    progress("登录（请在弹出的 Chrome 窗口里登录）")
+    progress(tr("登录（请在弹出的 Chrome 窗口里登录）", "Logging in (sign in in the Chrome window that opens)"))
     token = tokens.get()
     previous = runs.load_raw(runs.latest())
     try:
@@ -25,7 +26,7 @@ def pull(progress: Optional[live.Progress] = None, settings: Optional[Settings] 
         # The pull may have switched company, which retires the old token.
         tokens.forget()
         if exc.is_auth_error:
-            raise RuntimeError("登录已失效，请重新拉取（会再弹出登录窗口）。") from exc
+            raise RuntimeError(tr("登录已失效，请重新拉取（会再弹出登录窗口）。", "The login expired; pull again (the login window opens again).")) from exc
         raise
     except Exception:
         tokens.forget()

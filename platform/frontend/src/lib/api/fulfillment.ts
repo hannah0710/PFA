@@ -1,4 +1,4 @@
-import { query, request } from './http';
+import { download, query, request } from './http';
 
 export type Sort = 'ship_date' | 'big_customer_cancel';
 
@@ -213,5 +213,5 @@ export const api = {
 	trial: (s: Settings, run?: string | null) =>
 		request<{ trial: Result['summary']; saved: Result['summary'] }>('POST', `${BASE}/trial${query({ run })}`, s),
 	exportUrl: (p: { version: 'warehouse' | 'sales'; run?: string | null; window?: number | null; sort?: Sort | null }) =>
-		`${BASE}/export${query(p)}`
+		`${BASE}/export${download(p)}`
 };

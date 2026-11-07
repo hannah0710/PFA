@@ -2,6 +2,7 @@
 // result, and the pull job in progress.
 
 import { ApiError } from '$lib/api/http';
+import { locale, onLang, t } from '$lib/i18n.svelte';
 import { api, type Job, type Meta, type Result, type RunInfo } from '$lib/api/transit';
 
 const PREFS = 'pfa.transit.prefs';
@@ -34,6 +35,13 @@ export const tr = $state({
 	empty: false,
 	job: null as Job | null,
 	ready: false
+});
+
+// Exception texts, group names and settings help come worded by the backend.
+onLang(() => {
+	if (!tr.ready) return;
+	loadMeta();
+	load();
 });
 
 /** The settings fields and any pull in progress. Retried by load() while
@@ -106,6 +114,11 @@ function watch(job: Job): void {
 	setTimeout(tick, 800);
 }
 
+/** What the backend calls a container with no warehouse yet. */
+export function unassigned(): string {
+	return t('未指定仓', 'No warehouse');
+}
+
 /** Does a row belong to the chosen warehouse? */
 export function picked(warehouse: string): boolean {
 	return !tr.warehouse || tr.warehouse === warehouse;
@@ -125,23 +138,29 @@ export function n(value: number | null | undefined, digits = 0): string {
 export function stamp(iso: string | null | undefined): string {
 	if (!iso) return '—';
 	const d = new Date(iso);
-	return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+	return d.toLocaleString(locale(), { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+/** One or two letters, under a day's bar: 一 / Mo. */
+export function weekdayShort(iso: string): string {
+	return t(weekday(iso).slice(1), weekday(iso).slice(0, 2));
 }
 
 export function weekday(iso: string): string {
-	return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(`${iso}T00:00:00`).getDay()];
+	const names = t('周日 周一 周二 周三 周四 周五 周六', 'Sun Mon Tue Wed Thu Fri Sat').split(' ');
+	return names[new Date(`${iso}T00:00:00`).getDay()];
 }
 
 export function daysLeft(d: number | null): string {
 	if (d === null) return '—';
-	if (d === 0) return '今天';
-	return d > 0 ? `${d} 天` : `过 ${-d} 天`;
+	if (d === 0) return t('今天', 'today');
+	return d > 0 ? t(`${d} 天`, `${d} d`) : t(`过 ${-d} 天`, `${-d} d over`);
 }
 
 export const SEVERITY: Record<string, { label: string; tag: string }> = {
-	high: { label: '高', tag: 'tag-red' },
-	medium: { label: '中', tag: 'tag-amber' },
-	low: { label: '低', tag: 'tag-neutral' }
+	high: { get label() { return t('高', 'High'); }, tag: 'tag-red' },
+	medium: { get label() { return t('中', 'Medium'); }, tag: 'tag-amber' },
+	low: { get label() { return t('低', 'Low'); }, tag: 'tag-neutral' }
 };
 
 /** Categorical slots validated together (adjacent pairs, on --color-bg); a

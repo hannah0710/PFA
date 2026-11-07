@@ -3,16 +3,17 @@
 	import { page } from '$app/state';
 	import { ff, init, load, savePrefs, startFetch, stamp } from '$lib/fulfillment/state.svelte';
 	import { api } from '$lib/api/fulfillment';
+	import { t } from '$lib/i18n.svelte';
 
 	let { children } = $props();
 
-	const tabs = [
-		{ href: '/fulfillment', label: '概览' },
-		{ href: '/fulfillment/ready', label: '现货可履约' },
-		{ href: '/fulfillment/containers', label: '到柜 + 提柜顺序' },
-		{ href: '/fulfillment/gaps', label: '缺口与异常' },
-		{ href: '/fulfillment/settings', label: '设置' }
-	];
+	let tabs = $derived([
+		{ href: '/fulfillment', label: t('概览', 'Overview') },
+		{ href: '/fulfillment/ready', label: t('现货可履约', 'Ship from stock') },
+		{ href: '/fulfillment/containers', label: t('到柜 + 提柜顺序', 'Arrived + pickup order') },
+		{ href: '/fulfillment/gaps', label: t('缺口与异常', 'Gaps & anomalies') },
+		{ href: '/fulfillment/settings', label: t('设置', 'Settings') }
+	]);
 
 	onMount(init);
 
@@ -28,13 +29,13 @@
 
 <div class="page-head" style="margin-bottom:var(--space-3)">
 	<div>
-		<h1>仓库订单履约建议</h1>
+		<h1>{t('仓库订单履约建议', 'Warehouse order fulfillment')}</h1>
 		<p class="text-muted" style="margin:0">
 			{#if ff.result}
-				{ff.result.run.warehouse} · 拉取于 {stamp(ff.result.run.pulled_at)}{ff.result.run.source === 'replay' ? '（回放）' : ''}
-				· 建议，仅供参考
+				{ff.result.run.warehouse} · {t('拉取于', 'pulled')} {stamp(ff.result.run.pulled_at)}{ff.result.run.source === 'replay' ? t('（回放）', ' (replay)') : ''}
+				· {t('建议，仅供参考', 'suggestions, for reference only')}
 			{:else}
-				建议，仅供参考
+				{t('建议，仅供参考', 'Suggestions, for reference only')}
 			{/if}
 		</p>
 	</div>
@@ -45,16 +46,16 @@
 				{#if ff.job.total}<div class="progress"><div style="width:{pct}%"></div></div>{/if}
 			</div>
 		{/if}
-		<button class="btn" disabled={ff.job?.status === 'running'} onclick={startFetch}>拉取最新数据</button>
+		<button class="btn" disabled={ff.job?.status === 'running'} onclick={startFetch}>{t('拉取最新数据', 'Pull latest data')}</button>
 	</div>
 </div>
 
 {#if ff.job?.status === 'failed'}
-	<div class="banner error">拉取失败：{ff.job.message}</div>
+	<div class="banner error">{t('拉取失败：', 'Pull failed: ')}{ff.job.message}</div>
 {:else if ff.job?.status === 'done'}
-	<div class="banner ok">已拉取并保存。</div>
+	<div class="banner ok">{t('已拉取并保存。', 'Pulled and saved.')}</div>
 {:else if ff.job?.status === 'running' && !ff.job.total}
-	<div class="banner">如果弹出了 Chrome 登录窗口，请在那里登录（含验证码）。登录后会自动开始拉取。</div>
+	<div class="banner">{t('如果弹出了 Chrome 登录窗口，请在那里登录（含验证码）。登录后会自动开始拉取。', 'If a Chrome login window opened, sign in there (including the verification code). The pull starts by itself after login.')}</div>
 {/if}
 
 <nav class="subnav">
@@ -65,7 +66,7 @@
 
 <div class="toolbar">
 	<label class="field">
-		仓库
+		{t('仓库', 'Warehouse')}
 		<select class="input" bind:value={ff.warehouse} onchange={() => { ff.run = null; change(); }}>
 			{#each ff.meta?.warehouses ?? [ff.warehouse] as wh}
 				<option value={wh}>{wh}</option>
@@ -73,22 +74,22 @@
 		</select>
 	</label>
 	<span class="field" style="display:inline-flex;align-items:center;gap:6px">
-		Ship Date 窗口
-		<span class="seg" role="radiogroup" aria-label="窗口">
+		{t('Ship Date 窗口', 'Ship Date window')}
+		<span class="seg" role="radiogroup" aria-label={t('窗口', 'Window')}>
 			{#each [7, 14, 30] as d}
 				<label class="seg-opt">
 					<input type="radio" name="window" checked={win === d} onchange={() => { ff.window = d; change(); }} />
-					{d} 天
+					{t(`${d} 天`, `${d} days`)}
 				</label>
 			{/each}
 		</span>
 	</span>
 	<span class="field" style="display:inline-flex;align-items:center;gap:6px">
-		提柜排序
-		<span class="seg" role="radiogroup" aria-label="提柜排序">
+		{t('提柜排序', 'Pickup order')}
+		<span class="seg" role="radiogroup" aria-label={t('提柜排序', 'Pickup order')}>
 			<label class="seg-opt">
 				<input type="radio" name="sort" checked={sort === 'big_customer_cancel'} onchange={() => { ff.sort = 'big_customer_cancel'; change(); }} />
-				大客户 Cancel Date
+				{t('大客户 Cancel Date', "Big customers' Cancel Date")}
 			</label>
 			<label class="seg-opt">
 				<input type="radio" name="sort" checked={sort === 'ship_date'} onchange={() => { ff.sort = 'ship_date'; change(); }} />
@@ -98,19 +99,19 @@
 	</span>
 	{#if ff.runs.length > 1}
 		<label class="field">
-			数据
+			{t('数据', 'Data')}
 			<select class="input" bind:value={ff.run} onchange={() => load()}>
-				<option value={null}>最新</option>
+				<option value={null}>{t('最新', 'Latest')}</option>
 				{#each ff.runs as r}
-					<option value={r.id}>{stamp(r.pulled_at)}{r.source === 'replay' ? '（回放）' : ''} · {r.orders} 单</option>
+					<option value={r.id}>{stamp(r.pulled_at)}{r.source === 'replay' ? t('（回放）', ' (replay)') : ''} · {t(`${r.orders} 单`, `${r.orders} orders`)}</option>
 				{/each}
 			</select>
 		</label>
 	{/if}
 	{#if ff.result}
 		<span style="margin-left:auto;display:inline-flex;gap:var(--space-2)">
-			<a class="btn btn-ghost" href={api.exportUrl({ version: 'warehouse', run: ff.result.run.id, window: ff.window, sort: ff.sort })}>导出仓库版</a>
-			<a class="btn btn-ghost" href={api.exportUrl({ version: 'sales', run: ff.result.run.id, window: ff.window, sort: ff.sort })}>导出销售版</a>
+			<a class="btn btn-ghost" href={api.exportUrl({ version: 'warehouse', run: ff.result.run.id, window: ff.window, sort: ff.sort })}>{t('导出仓库版', 'Export warehouse version')}</a>
+			<a class="btn btn-ghost" href={api.exportUrl({ version: 'sales', run: ff.result.run.id, window: ff.window, sort: ff.sort })}>{t('导出销售版', 'Export sales version')}</a>
 		</span>
 	{/if}
 </div>
@@ -119,19 +120,19 @@
 	<div class="banner error">{ff.error}</div>
 {/if}
 {#each ff.result?.run.warnings ?? [] as w}
-	<div class="banner error">这次拉取有一部分没成功：{w}。到柜相关的结果不完整。</div>
+	<div class="banner error">{t('这次拉取有一部分没成功：', 'Part of this pull failed: ')}{w}{t('。到柜相关的结果不完整。', '. Container-related results are incomplete.')}</div>
 {/each}
 
 {#if page.url.pathname === '/fulfillment/settings'}
 	{@render children()}
 {:else if ff.empty}
 	<div class="card" style="text-align:center;padding:var(--space-8)">
-		<p style="margin:0 0 var(--space-3)">{ff.warehouse} 还没有拉过数据。</p>
-		<button class="btn" disabled={ff.job?.status === 'running'} onclick={startFetch}>拉取最新数据</button>
-		<p class="text-muted small" style="margin-top:var(--space-3)">会弹出 Chrome 登录窗口；登录后大约需要几分钟。</p>
+		<p style="margin:0 0 var(--space-3)">{t(`${ff.warehouse} 还没有拉过数据。`, `Nothing pulled yet for ${ff.warehouse}.`)}</p>
+		<button class="btn" disabled={ff.job?.status === 'running'} onclick={startFetch}>{t('拉取最新数据', 'Pull latest data')}</button>
+		<p class="text-muted small" style="margin-top:var(--space-3)">{t('会弹出 Chrome 登录窗口；登录后大约需要几分钟。', 'A Chrome login window opens; after signing in it takes a few minutes.')}</p>
 	</div>
 {:else if !ff.result && ff.loading}
-	<div class="text-muted" style="padding:60px 0;text-align:center">加载中…</div>
+	<div class="text-muted" style="padding:60px 0;text-align:center">{t('加载中…', 'Loading…')}</div>
 {:else if ff.result}
 	<div style="opacity:{ff.loading ? 0.55 : 1};transition:opacity 0.15s">
 		{@render children()}

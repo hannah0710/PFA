@@ -1,4 +1,4 @@
-import { query, request } from './http';
+import { download, query, request } from './http';
 
 export type Channel = 'self' | 'quote' | 'staff';
 export type Outcome = 'completed' | 'canceled' | 'open';
@@ -263,5 +263,5 @@ export const api = {
 	settings: () => request<{ current: Settings; defaults: Settings }>('GET', `${BASE}/settings`),
 	saveSettings: (s: Settings) => request<{ current: Settings; defaults: Settings }>('PUT', `${BASE}/settings`, s),
 	resetSettings: () => request<{ current: Settings; defaults: Settings }>('POST', `${BASE}/settings/reset`),
-	exportUrl: (r: Range) => `${BASE}/export${query({ run: r.run, start: r.start, end: r.end })}`
+	exportUrl: (r: Range) => `${BASE}/export${download({ run: r.run, start: r.start, end: r.end })}`
 };

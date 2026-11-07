@@ -29,6 +29,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.integrations.pfa import endpoints as ep
 from pfa_tools.integrations.pfa.client import PfaApiError, PfaClient
 from pfa_tools.integrations.pfa.ids import (
@@ -68,6 +69,34 @@ WMS_WAREHOUSES = {
 }
 
 
+#: The warnings a pull saves, (Chinese, English) with `{}` for what's filled
+#: in. Saved in Chinese; the result shows them in the page's language
+#: (core.i18n.saved), old runs included.
+W_NO_SWITCH = (
+    "这个账号不能切换到 PFA.com（或切过去之后切不回来）：付款记录没有读到，是否付款按订单的发票状态，没有付款时间。",
+    "This account can't switch to PFA.com (or couldn't switch back): payments weren't read, so paid follows "
+    "the order's invoice status and there are no payment times.",
+)
+W_NOT_BACK = (
+    "没能切回 {}（{}），请在门户右上角手动切回。",
+    "Couldn't switch back to {} ({}); switch back by hand at the portal's top right.",
+)
+W_NO_PAYMENTS = (
+    "付款记录没有读到（{}）：是否付款按订单的发票状态，没有付款时间。",
+    "Payments weren't read ({}): paid follows the order's invoice status and there are no payment times.",
+)
+W_WAREHOUSE = (
+    "仓库 {} 不在出库记录的读取范围里，这些单的发货用时按门户完成时间。",
+    "Warehouse {} isn't among the outbound records read; those orders' ship time uses the portal's completion time.",
+)
+W_WMS_DETAILS = ("仓库出库明细没有读完（{}）：下次拉取再补。", "Not all outbound order details were read ({}): the next pull fills them in.")
+W_NO_WMS = (
+    "仓库出库记录没有读到（{}）：发货用时按门户完成时间，没有分段。",
+    "Warehouse outbound orders weren't read ({}): ship time uses the portal's completion time, without stages.",
+)
+WARNINGS = [W_NO_SWITCH, W_NOT_BACK, W_NO_PAYMENTS, W_WAREHOUSE, W_WMS_DETAILS, W_NO_WMS]
+
+
 def _noop(stage: str, done: int = 0, total: int = 0) -> None:
     pass
 
@@ -77,7 +106,7 @@ def _switch(client: PfaClient, corp_id: str) -> str:
     payload = client.post(ep.CHANGE_LOGIN_CORP, corpId=corp_id) or {}
     token = (payload.get("value") or {}).get("identity")
     if not token:
-        raise RuntimeError("切换公司没有返回新的登录凭证")
+        raise RuntimeError(tr("切换公司没有返回新的登录凭证", "Switching company returned no new login token"))
     return token
 
 
@@ -115,12 +144,12 @@ def fetch(
         if on_pfacom or not back_to or not can_switch:
             if not on_pfacom:
                 # Without a way back, switching would strand the person's own session on PFA.com.
-                raw["warnings"].append("这个账号不能切换到 PFA.com（或切过去之后切不回来）：付款记录没有读到，是否付款按订单的发票状态，没有付款时间。")
+                raw["warnings"].append(W_NO_SWITCH[0])
             _pull(client, raw, previous, progress, payments=on_pfacom)
             raw["requests"] = client.requests
             _wms(token, concurrency, raw, previous, progress)
             return raw, token
-        progress("切换到 PFA.com", 0, 0)
+        progress(tr("切换到 PFA.com", "Switching to PFA.com"), 0, 0)
         pfa_token = _switch(client, CORP_PFACOM)
         raw["requests"] = client.requests
 
@@ -129,18 +158,18 @@ def fetch(
         try:
             _pull(client, raw, previous, progress, payments=True)
         finally:
-            progress(f"切回 {raw['login_corp']}", 0, 0)
+            progress(tr(f"切回 {raw['login_corp']}", f"Switching back to {raw['login_corp']}"), 0, 0)
             try:
                 final = _switch(client, back_to)
             except (PfaApiError, RuntimeError) as exc:
-                raw["warnings"].append(f"没能切回 {raw['login_corp']}（{exc}），请在门户右上角手动切回。")
+                raw["warnings"].append(W_NOT_BACK[0].format(raw['login_corp'], exc))
             raw["requests"] += client.requests
     _wms(final, concurrency, raw, previous, progress)
     return raw, final
 
 
 def _pull(client: PfaClient, raw: dict, previous: Optional[dict], progress: Progress, payments: bool) -> None:
-    progress("订单列表", 0, 0)
+    progress(tr("订单列表", "Order list"), 0, 0)
     base = client.default_filter(ep.ORDER_MANAGE)
     filter_ = {**base, "corpId": CORP_PFACOM, "statuses": [], "beginDate": HISTORY_FROM, "endDate": None}
     raw["orders"] = client.paged(ep.ORDER_PAGED, filter_, sort="createTime", order="desc")
@@ -156,13 +185,13 @@ def _pull(client: PfaClient, raw: dict, previous: Optional[dict], progress: Prog
     logs = client.map(
         lambda oid: client.post(ep.OPERATION_INFO_SELECT, id=oid, sourceType=ep.OPERATION_SOURCE_SALE_ORDER) or [],
         todo,
-        lambda d, t: progress("订单日志", d, t),
+        lambda d, t: progress(tr("订单日志", "Order logs"), d, t),
     )
     raw["logs"].update(zip(todo, logs))
 
     if not payments:
         return
-    progress("付款记录", 0, 0)
+    progress(tr("付款记录", "Payments"), 0, 0)
     try:
         f = {**client.default_filter(ep.INVOICE_COLLECTION_QUERY), "corpId": CORP_PFACOM}
         raw["collections"] = client.paged(ep.INVOICE_COLLECTION_PAGED, f, sort="payTime", order="desc")
@@ -170,7 +199,7 @@ def _pull(client: PfaClient, raw: dict, previous: Optional[dict], progress: Prog
     except PfaApiError as exc:
         if exc.is_auth_error and exc.error_code != 1005:
             raise
-        raw["warnings"].append(f"付款记录没有读到（{exc.message}）：是否付款按订单的发票状态，没有付款时间。")
+        raw["warnings"].append(W_NO_PAYMENTS[0].format(exc.message))
 
 
 def _wms(token: str, concurrency: int, raw: dict, previous: Optional[dict], progress: Progress) -> None:
@@ -183,9 +212,9 @@ def _wms(token: str, concurrency: int, raw: dict, previous: Optional[dict], prog
     names = {r.get("warehouseName") or "" for r in recent}
     unknown = sorted(n for n in names if n and n not in WMS_WAREHOUSES)
     if unknown:
-        raw["warnings"].append(f"仓库 {'、'.join(unknown)} 不在出库记录的读取范围里，这些单的发货用时按门户完成时间。")
+        raw["warnings"].append(W_WAREHOUSE[0].format('、'.join(unknown)))
     old = {r["id"]: r for r in (previous or {}).get("wms") or []}
-    progress("仓库出库记录", 0, 0)
+    progress(tr("仓库出库记录", "Warehouse outbound orders"), 0, 0)
     try:
         with PfaClient(token, concurrency=min(concurrency, WMS_CONCURRENCY), service=ep.WMS_SERVICE) as client:
             base = client.default_filter(ep.WMS_SO_MANAGE)
@@ -211,18 +240,18 @@ def _wms(token: str, concurrency: int, raw: dict, previous: Optional[dict], prog
                 details = client.map(
                     lambda r: (client.get(ep.WMS_SO_DETAILS, id=r["id"]) or {}).get("soOrder") or {},
                     todo,
-                    lambda d, t: progress("仓库出库明细", d, t),
+                    lambda d, t: progress(tr("仓库出库明细", "Outbound order details"), d, t),
                 )
             except (PfaApiError, RuntimeError, httpx.HTTPError) as exc:
                 details = []
-                raw["warnings"].append(f"仓库出库明细没有读完（{exc}）：下次拉取再补。")
+                raw["warnings"].append(W_WMS_DETAILS[0].format(exc))
             for r, d in zip(todo, details):
                 r["lines"] = [{k: s.get(k) for k in ("createTime", "pickTime", "shippedTime")}
                               for s in d.get("allocateSubs") or []]
             raw["requests"] += client.requests
     except (PfaApiError, RuntimeError, httpx.HTTPError) as exc:
         # The orders are already in hand: a WMS failure only loses the stages.
-        raw["warnings"].append(f"仓库出库记录没有读到（{exc}）：发货用时按门户完成时间，没有分段。")
+        raw["warnings"].append(W_NO_WMS[0].format(exc))
         return
     keep = ("id", "number", "warehouseName", "externalNumber", "status", "statusName", "createTime", "lines")
     raw["wms"] = [{k: r.get(k) for k in keep} for r in rows]

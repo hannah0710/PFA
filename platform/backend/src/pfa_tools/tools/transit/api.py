@@ -8,6 +8,7 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 
 from pfa_tools.core import jobs
+from pfa_tools.core.i18n import field, tr
 from pfa_tools.integrations.pfa.auth import tokens
 from pfa_tools.tools.transit import export, runs, service
 from pfa_tools.tools.transit import settings as settings_mod
@@ -20,11 +21,11 @@ TOOL = "transit"
 def _result(run: Optional[str]) -> dict:
     run_id = run or runs.latest()
     if not run_id:
-        raise HTTPException(404, "还没有拉过数据")
+        raise HTTPException(404, tr("还没有拉过数据", "Nothing pulled yet"))
     try:
         return service.result(run_id)
     except FileNotFoundError:
-        raise HTTPException(404, f"找不到这次拉取：{run_id}")
+        raise HTTPException(404, tr(f"找不到这次拉取：{run_id}", f"No such pull: {run_id}"))
 
 
 @router.get("/meta")
@@ -33,8 +34,8 @@ def meta() -> dict:
         "logged_in": tokens.logged_in,
         "running": (jobs.running(TOOL).as_dict() if jobs.running(TOOL) else None),
         "settings_groups": [
-            {"group": g, "fields": [{"name": n, **meta} for n, meta in fields]}
-            for g, fields in settings_mod.fields_by_group()
+            {"group": field(fields[0][1])["group"], "fields": [{"name": n, **field(meta)} for n, meta in fields]}
+            for _, fields in settings_mod.fields_by_group()
         ],
     }
 
@@ -53,14 +54,14 @@ def result(run: Optional[str] = None) -> dict:
 def fetch() -> dict:
     if jobs.running(TOOL):
         return jobs.running(TOOL).as_dict()
-    return jobs.start(TOOL, "拉取在途柜", lambda j: service.pull(j.progress)).as_dict()
+    return jobs.start(TOOL, tr("拉取在途柜", "Pull containers in transit"), lambda j: service.pull(j.progress)).as_dict()
 
 
 @router.get("/jobs/{job_id}")
 def job_status(job_id: str) -> dict:
     job = jobs.get(job_id)
     if job is None:
-        raise HTTPException(404, "没有这个任务")
+        raise HTTPException(404, tr("没有这个任务", "No such job"))
     return job.as_dict()
 
 
@@ -88,7 +89,7 @@ def reset_settings() -> dict:
 @router.get("/export")
 def export_xlsx(run: Optional[str] = None) -> Response:
     out = _result(run)
-    name = f"海运在途_{out['run']['as_of']}.xlsx"
+    name = tr("海运在途", "ocean-transit") + f"_{out['run']['as_of']}.xlsx"
     return Response(
         export.workbook(out),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

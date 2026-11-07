@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tr, picked, md, n, weekday } from '$lib/transit/state.svelte';
+	import { i18n, t } from '$lib/i18n.svelte';
 
 	let r = $derived(tr.result!);
 	let cal = $derived(r.calendar.filter((c) => picked(c.warehouse)));
@@ -17,13 +18,19 @@
 </script>
 
 <svelte:head>
-	<title>到柜日历 — 海运在途</title>
+	<title>{t('到柜日历 — 海运在途', 'Arrival calendar — Ocean transit')}</title>
 </svelte:head>
 
 <p class="text-muted small" style="margin:0 0 var(--space-2)">
-	每格：<strong>到</strong> 当天预计到仓的柜数 · <strong>能卸</strong> 设置里的当天能力 · <strong>积压</strong> 当天卸不完、顺延到下一天的柜数。
-	<span class="tag tag-amber">黄</span> 有积压，<span class="tag tag-red">红</span> 积压超过平均一天的量。ETA 已过还没收货的柜算在今天。点格子看是哪些柜。
-	能力在 <a href="/transit/settings">设置</a> 里改。
+	{#if i18n.lang === 'zh'}
+		每格：<strong>到</strong> 当天预计到仓的柜数 · <strong>能卸</strong> 设置里的当天能力 · <strong>积压</strong> 当天卸不完、顺延到下一天的柜数。
+		<span class="tag tag-amber">黄</span> 有积压，<span class="tag tag-red">红</span> 积压超过平均一天的量。ETA 已过还没收货的柜算在今天。点格子看是哪些柜。
+		能力在 <a href="/transit/settings">设置</a> 里改。
+	{:else}
+		Each cell: <strong>in</strong> containers expected that day · <strong>cap</strong> that day's capacity from Settings · <strong>backlog</strong> containers left over to the next day.
+		<span class="tag tag-amber">amber</span> some backlog, <span class="tag tag-red">red</span> more than an average day's backlog. Containers past ETA and not yet received count today. Click a cell to see which containers.
+		Change capacity in <a href="/transit/settings">Settings</a>.
+	{/if}
 </p>
 
 {#if cal.length}
@@ -31,13 +38,13 @@
 		<table class="table cal">
 			<thead>
 				<tr>
-					<th>日期</th>
+					<th>{t('日期', 'Date')}</th>
 					{#each cal as c}<th class="num">{c.warehouse}</th>{/each}
 				</tr>
 			</thead>
 			<tbody>
 				{#each cal[0].days as d, i}
-					<tr class:weekend={['周六', '周日'].includes(weekday(d.day))}>
+					<tr class:weekend={[0, 6].includes(new Date(`${d.day}T00:00:00`).getDay())}>
 						<td class="nowrap">{md(d.day)} <span class="text-muted small">{weekday(d.day)}</span></td>
 						{#each cal as c}
 							{@const x = c.days[i]}
@@ -46,9 +53,9 @@
 								class:picked={chosen?.warehouse === c.warehouse && chosen?.day === x.day}
 								onclick={() => (chosen = x.arriving.length ? { warehouse: c.warehouse, day: x.day } : null)}
 							>
-								<span class:strong={x.arriving.length > 0}>到 {x.arriving.length}</span>
-								<span class="text-muted"> / 能卸 {x.capacity}</span>
-								{#if x.backlog}<div class="small">积压 {x.backlog}</div>{/if}
+								<span class:strong={x.arriving.length > 0}>{t('到', 'in')} {x.arriving.length}</span>
+								<span class="text-muted"> / {t('能卸', 'cap')} {x.capacity}</span>
+								{#if x.backlog}<div class="small">{t('积压', 'backlog')} {x.backlog}</div>{/if}
 							</td>
 						{/each}
 					</tr>
@@ -57,19 +64,19 @@
 		</table>
 	</div>
 {:else}
-	<p class="text-muted">所选仓库在日历范围内没有预计到柜。</p>
+	<p class="text-muted">{t('所选仓库在日历范围内没有预计到柜。', 'No containers expected at the chosen warehouse in the calendar range.')}</p>
 {/if}
 
 {#if chosen && detail.length}
 	<div class="section">
-		<h2>{chosen.warehouse} · {md(chosen.day)} {weekday(chosen.day)} 到仓的柜</h2>
+		<h2>{chosen.warehouse} · {md(chosen.day)} {weekday(chosen.day)}{t(' 到仓的柜', ': containers arriving')}</h2>
 		<div class="table-card table-wrap">
 			<table class="table">
-				<thead><tr><th>柜号 / 装柜单</th><th>ETA</th><th>状态</th><th class="num">SKU</th><th class="num">箱</th><th class="num">件</th><th>备注</th></tr></thead>
+				<thead><tr><th>{t('柜号 / 装柜单', 'Container / loading order')}</th><th>ETA</th><th>{t('状态', 'Status')}</th><th class="num">SKU</th><th class="num">{t('箱', 'Cases')}</th><th class="num">{t('件', 'Pcs')}</th><th>{t('备注', 'Note')}</th></tr></thead>
 				<tbody>
 					{#each detail as c}
 						<tr>
-							<td class="nowrap"><a class="so" href="/transit/containers?q={encodeURIComponent(c.key)}">{c.container || '无柜号'}</a> <span class="text-muted small">{c.loading_order}</span></td>
+							<td class="nowrap"><a class="so" href="/transit/containers?q={encodeURIComponent(c.key)}">{c.container || t('无柜号', 'No container no.')}</a> <span class="text-muted small">{c.loading_order}</span></td>
 							<td class:red={(c.days_left ?? 0) < 0}>{md(c.eta)}</td>
 							<td>{c.status_name}</td>
 							<td class="num">{c.sku_count}</td>
