@@ -2,6 +2,7 @@
 // pull, the computed result, and the pull job in progress.
 
 import { ApiError } from '$lib/api/http';
+import { locale, onLang } from '$lib/i18n.svelte';
 import { api, type Job, type Meta, type Result, type RunInfo, type Sort } from '$lib/api/fulfillment';
 
 const PREFS = 'pfa.fulfillment.prefs';
@@ -35,6 +36,17 @@ export const ff = $state({
 	empty: false,
 	job: null as Job | null,
 	ready: false
+});
+
+// Statuses, notes, warnings and settings help come worded by the backend.
+onLang(async () => {
+	if (!ff.ready) return;
+	try {
+		ff.meta = await api.meta();
+	} catch {
+		// the page keeps the old words until the next load
+	}
+	load();
 });
 
 export async function init(): Promise<void> {
@@ -117,5 +129,5 @@ export function n(value: number | null | undefined, digits = 0): string {
 export function stamp(iso: string | null | undefined): string {
 	if (!iso) return '—';
 	const d = new Date(iso);
-	return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+	return d.toLocaleString(locale(), { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }

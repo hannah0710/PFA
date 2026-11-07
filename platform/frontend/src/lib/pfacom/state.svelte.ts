@@ -2,6 +2,7 @@
 // computed result, and the pull job in progress.
 
 import { ApiError } from '$lib/api/http';
+import { locale, onLang, t } from '$lib/i18n.svelte';
 import { api, type Channel, type Job, type Meta, type Result, type RunInfo } from '$lib/api/pfacom';
 
 const PREFS = 'pfa.pfacom.prefs';
@@ -38,6 +39,13 @@ export const pc = $state({
 	empty: false,
 	job: null as Job | null,
 	ready: false
+});
+
+// The labels, warnings and settings help come worded by the backend.
+onLang(() => {
+	if (!pc.ready) return;
+	loadMeta();
+	load();
 });
 
 export async function loadMeta(): Promise<boolean> {
@@ -159,7 +167,8 @@ export function money(value: number | null | undefined): string {
 
 export function days(value: number | null | undefined): string {
 	if (value === null || value === undefined) return '—';
-	return `${value < 10 ? value.toFixed(1) : value.toFixed(0)} 天`;
+	const v = value < 10 ? value.toFixed(1) : value.toFixed(0);
+	return t(`${v} 天`, `${v} d`);
 }
 
 export function md(iso: string | null | undefined): string {
@@ -173,11 +182,22 @@ export function when(iso: string | null | undefined): string {
 
 export function stamp(iso: string | null | undefined): string {
 	if (!iso) return '—';
-	return new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+	return new Date(iso).toLocaleString(locale(), { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
 export function weekday(iso: string): string {
-	return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(`${iso}T00:00:00`).getDay()];
+	const names = t('周日 周一 周二 周三 周四 周五 周六', 'Sun Mon Tue Wed Thu Fri Sat').split(' ');
+	return names[new Date(`${iso}T00:00:00`).getDay()];
+}
+
+/** One or two letters, under a day's bar: 一 / Mo. */
+export function weekdayShort(iso: string): string {
+	return t(weekday(iso).slice(1), weekday(iso).slice(0, 2));
+}
+
+/** Saturday or Sunday. */
+export function weekend(iso: string): boolean {
+	return [0, 6].includes(new Date(`${iso}T00:00:00`).getDay());
 }
 
 export const CHANNELS: Channel[] = ['self', 'quote', 'staff'];

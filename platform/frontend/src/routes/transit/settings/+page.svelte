@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, type Settings, type SettingField } from '$lib/api/transit';
-	import { tr, load, loadMeta } from '$lib/transit/state.svelte';
+	import { tr, load, loadMeta, unassigned } from '$lib/transit/state.svelte';
+	import { t } from '$lib/i18n.svelte';
 
-	const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
+	let WEEK = $derived(t('一 二 三 四 五 六 日', 'Mon Tue Wed Thu Fri Sat Sun').split(' '));
 
 	let current = $state<Settings>({});
 	let defaults = $state<Settings>({});
@@ -17,7 +18,7 @@
 	// Warehouses that can get their own row: the ones in this pull and the ones
 	// already set.
 	let known = $derived(
-		Array.from(new Set([...(tr.result?.warehouses ?? []).filter((w) => w !== '未指定仓'), ...Object.keys(capacity)])).sort()
+		Array.from(new Set([...(tr.result?.warehouses ?? []).filter((w) => w !== unassigned()), ...Object.keys(capacity)])).sort()
 	);
 
 	onMount(async () => {
@@ -53,21 +54,21 @@
 	}
 
 	function shown(value: unknown): string {
-		if (typeof value === 'boolean') return value ? '是' : '否';
+		if (typeof value === 'boolean') return value ? t('是', 'yes') : t('否', 'no');
 		if (Array.isArray(value)) return value.join(' / ');
-		if (value && typeof value === 'object') return Object.keys(value).length ? '有' : '无';
+		if (value && typeof value === 'object') return Object.keys(value).length ? t('有', 'some') : t('无', 'none');
 		return String(value);
 	}
 </script>
 
 <svelte:head>
-	<title>设置 — 海运在途</title>
+	<title>{t('设置 — 海运在途', 'Settings — Ocean transit')}</title>
 </svelte:head>
 
 {#if error}<div class="banner error">{error}</div>{/if}
 {#if message}<div class="banner ok">{message}</div>{/if}
 {#if noMeta && !tr.meta}
-	<div class="banner error">读不到设置项，请刷新页面；如果刚更新过代码，请重启 ./pfa web。</div>
+	<div class="banner error">{t('读不到设置项，请刷新页面；如果刚更新过代码，请重启 ./pfa web。', "Couldn't read the settings; refresh the page. If the code was just updated, restart ./pfa web.")}</div>
 {/if}
 
 {#snippet week(values: number[])}
@@ -88,11 +89,11 @@
 			<div class="row">
 				<label for={f.name} style="font-size:13px;padding-top:6px">
 					{f.label}
-					{#if changed(f)}<span class="tag tag-accent" style="margin-left:4px">已改</span>{/if}
+					{#if changed(f)}<span class="tag tag-accent" style="margin-left:4px">{t('已改', 'Changed')}</span>{/if}
 				</label>
 				<div>
 					{#if current[f.name] === undefined}
-						<span class="text-muted small">加载中…</span>
+						<span class="text-muted small">{t('加载中…', 'Loading…')}</span>
 					{:else if f.kind === 'week'}
 						{@render week(current[f.name] as number[])}
 					{:else if f.kind === 'week_by_warehouse'}
@@ -105,11 +106,11 @@
 								{#if capacity[wh]}
 									{@render week(capacity[wh])}
 								{:else}
-									<span class="text-muted small">用默认</span>
+									<span class="text-muted small">{t('用默认', 'Uses the default')}</span>
 								{/if}
 							</div>
 						{:else}
-							<span class="text-muted small">拉取数据后可按仓设置。</span>
+							<span class="text-muted small">{t('拉取数据后可按仓设置。', 'Per-warehouse rows become available after a pull.')}</span>
 						{/each}
 					{:else if typeof defaults[f.name] === 'boolean'}
 						<input id={f.name} type="checkbox" bind:checked={current[f.name] as boolean} />
@@ -120,7 +121,7 @@
 						<input id={f.name} class="input" style="width:100%;max-width:460px" bind:value={current[f.name]} />
 					{/if}
 					<div class="text-muted small" style="margin-top:4px">
-						{f.help}{#if f.kind !== 'week_by_warehouse'}（默认：{shown(defaults[f.name])}{f.kind === 'week' ? ' 柜' : ''}）{/if}
+						{f.help}{#if f.kind !== 'week_by_warehouse'}{t('（默认：', ' (default: ')}{shown(defaults[f.name])}{f.kind === 'week' ? t(' 柜', ' containers') : ''}{t('）', ')')}{/if}
 					</div>
 				</div>
 			</div>
@@ -129,10 +130,10 @@
 {/each}
 
 <div style="display:flex;gap:var(--space-2);flex-wrap:wrap;margin-top:var(--space-3)">
-	<button class="btn" disabled={!dirty} onclick={() => run(() => api.saveSettings(current), '已保存，页面已按新设置重算。')}>保存</button>
-	<button class="btn btn-ghost" onclick={() => run(api.resetSettings, '已恢复默认。')}>恢复默认</button>
+	<button class="btn" disabled={!dirty} onclick={() => run(() => api.saveSettings(current), t('已保存，页面已按新设置重算。', 'Saved; the pages are recomputed with the new settings.'))}>{t('保存', 'Save')}</button>
+	<button class="btn btn-ghost" onclick={() => run(api.resetSettings, t('已恢复默认。', 'Defaults restored.'))}>{t('恢复默认', 'Restore defaults')}</button>
 </div>
-<p class="text-muted small">"只看这些仓"和卸柜能力、异常的设置保存后马上重算；"拉数时检查锁柜订单"和并发在下次拉取时生效。</p>
+<p class="text-muted small">{t('"只看这些仓"和卸柜能力、异常的设置保存后马上重算；"拉数时检查锁柜订单"和并发在下次拉取时生效。', '"Only these warehouses", unloading capacity and exception settings recompute right away; "Check locked orders when pulling" and concurrency apply from the next pull.')}</p>
 
 <style>
 	.row {

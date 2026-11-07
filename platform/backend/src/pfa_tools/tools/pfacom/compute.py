@@ -11,7 +11,11 @@ Each order gets:
   Cancelled (Unpaid Timeout), or cancelled by the system), `customer` (by the
   account that placed it) or `internal` (by staff).
 - **ready**: when it could ship — a Prepaid order once paid, any other once
-  audited (else created). **Lead** = completed − ready.
+  audited (else created). **Lead** = shipped − ready, shipped being the
+  WMS's last line out (else the portal's completion, the same moment: the
+  system completes the order when the WMS ships it). With the WMS times the
+  lead splits into stages: ready → released to the warehouse → allocation
+  starts → picked → shipped.
 
 The range picks orders by the day they were created, in the settings' time
 zone. Tests and excluded customers are left out of every number.
@@ -24,21 +28,48 @@ from statistics import median
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from pfa_tools.core.i18n import saved, tr
 from pfa_tools.integrations.pfa import endpoints as ep
 from pfa_tools.tools.pfacom.models import Order, Snapshot
 from pfa_tools.tools.pfacom.settings import Settings
+from pfa_tools.tools.pfacom.sources import live
 
-CHANNELS = {"self": "客户自助下单", "quote": "销售报价单下单", "staff": "销售直接录入"}
-OUTCOMES = {"completed": "已完成", "canceled": "已取消", "open": "进行中"}
-CANCEL_REASONS = {"timeout": "超时未付款", "customer": "客户自己取消", "internal": "内部取消"}
+#: key → (Chinese, English); the pages get the label in their language.
+CHANNELS = {
+    "self": ("客户自助下单", "Self-serve"),
+    "quote": ("销售报价单下单", "Sales quotation"),
+    "staff": ("销售直接录入", "Entered by sales"),
+}
+OUTCOMES = {"completed": ("已完成", "Completed"), "canceled": ("已取消", "Canceled"), "open": ("进行中", "Open")}
+CANCEL_REASONS = {
+    "timeout": ("超时未付款", "Unpaid timeout"),
+    "customer": ("客户自己取消", "Canceled by customer"),
+    "internal": ("内部取消", "Canceled internally"),
+}
 SYSTEM = "Auto Created"
 #: Payment methods paid at checkout, with a real time (the rest are entered
 #: by hand with a date).
 ONLINE = {"stripe"}
 STOCK_ISSUES = ("does not have enough quantity", "delayed for arrival")
-#: Lead-time buckets, in days: (label, upper bound).
-LEAD_BUCKETS = [("≤1 天", 1), ("1–2 天", 2), ("2–3 天", 3), ("3–5 天", 5), ("5–7 天", 7), ("7–14 天", 14), (">14 天", None)]
+#: Lead-time buckets, in days: (label, English label, upper bound).
+LEAD_BUCKETS = [
+    ("≤1 天", "≤1 day", 1), ("1–2 天", "1–2 days", 2), ("2–3 天", "2–3 days", 3), ("3–5 天", "3–5 days", 5),
+    ("5–7 天", "5–7 days", 7), ("7–14 天", "7–14 days", 14), (">14 天", ">14 days", None),
+]
 CANCELED = {ep.ORDER_CANCELED, ep.ORDER_UNPAID_TIMEOUT, ep.ORDER_REJECTED}
+#: The lead's stages: key → ((label, from → to), the same in English).
+STAGES = {
+    "release": (("下发仓库", "可发货 → 仓库收到出库单"), ("Release", "Ready → warehouse gets the outbound order")),
+    "queue": (("等待分配", "仓库收到 → 开始分配库存"), ("Queue", "Warehouse gets it → allocation starts")),
+    "pick": (("分配拣货", "开始分配 → 拣货完成"), ("Pick", "Allocation starts → picked")),
+    "ship": (("拣货到出库", "拣货完成 → 出库"), ("Ship", "Picked → shipped out")),
+}
+NOT_RELEASED = ("未下发仓库", "Not released")
+
+
+def labels(names: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """key → label in the request's language."""
+    return {k: tr(*v) for k, v in names.items()}
 
 
 @dataclass
@@ -57,7 +88,14 @@ class Fact:
     audited_at: Optional[datetime] = None
     ready_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    released_at: Optional[datetime] = None  # WMS
+    allocated_at: Optional[datetime] = None
+    picked_at: Optional[datetime] = None
+    shipped_at: Optional[datetime] = None
+    wms_number: str = ""
+    wms_status: str = ""
     lead_days: Optional[float] = None
+    stages: Optional[dict[str, float]] = None
     touched_by: list[str] = field(default_factory=list)  # staff who changed a self order
     price_changed: bool = False
     stock_issue: str = ""
@@ -127,12 +165,30 @@ def fact(o: Order, staff: set[str], tz: ZoneInfo, settings: Settings) -> Fact:
 
     done = o.first("Change the order status to 【Completed】")
     f.completed_at = o.completed_at or (done.at if done else None)
-    if f.outcome == "completed" and f.completed_at and f.ready_at:
-        if f.ready_at > f.completed_at:
+    if o.shipments:
+        last = o.shipments[-1]
+        f.wms_number, f.wms_status = last.number, last.status_name
+        f.released_at = min((s.released_at for s in o.shipments if s.released_at), default=None)
+        f.allocated_at = min((s.allocated_at for s in o.shipments if s.allocated_at), default=None)
+        if all(s.picked_at for s in o.shipments):
+            f.picked_at = max(s.picked_at for s in o.shipments)
+        if all(s.shipped_at for s in o.shipments):
+            f.shipped_at = max(s.shipped_at for s in o.shipments)
+    out = f.shipped_at or f.completed_at
+    if f.outcome == "completed" and out and f.ready_at:
+        if f.ready_at > out:
             # Payment recorded after it shipped (a check entered later): it
             # could ship once audited.
-            f.ready_at = min(f.audited_at or created, f.completed_at)
-        f.lead_days = max(0.0, _days(f.ready_at, f.completed_at))
+            f.ready_at = min(f.audited_at or created, out)
+        f.lead_days = max(0.0, _days(f.ready_at, out))
+        if f.shipped_at and f.released_at and f.allocated_at and f.picked_at:
+            # Each stage starts where the last ended, so they add up to the lead.
+            t, f.stages = f.ready_at, {}
+            for key, at in (("release", f.released_at), ("queue", f.allocated_at),
+                            ("pick", f.picked_at), ("ship", f.shipped_at)):
+                end_ = max(t, at)
+                f.stages[key] = _days(t, end_)
+                t = end_
 
     if f.channel == "self":
         f.touched_by = sorted({
@@ -222,16 +278,17 @@ def _series(fs: list[Fact], start: date, end: date, step: str) -> list[dict]:
 
 
 def _lead_buckets(leads: list[float]) -> list[dict]:
-    counts = Counter(next(label for label, hi in LEAD_BUCKETS if hi is None or v <= hi) for v in leads)
-    return [{"label": label, "count": counts.get(label, 0)} for label, _ in LEAD_BUCKETS]
+    counts = Counter(next(label for label, _, hi in LEAD_BUCKETS if hi is None or v <= hi) for v in leads)
+    return [{"label": tr(label, en), "count": counts.get(label, 0)} for label, en, _ in LEAD_BUCKETS]
 
 
 def _fulfillment(fs: list[Fact], settings: Settings, tz: ZoneInfo) -> dict:
     done = [f for f in fs if f.outcome == "completed" and f.lead_days is not None]
     leads = [f.lead_days for f in done]
     on_target = sum(1 for v in leads if v <= settings.ship_days_target)
-    with_date = [f for f in done if f.o.ship_date and f.completed_at]
-    met = sum(1 for f in with_date if f.completed_at.astimezone(tz).date() <= f.o.ship_date)
+    with_date = [f for f in done if f.o.ship_date]
+    met = sum(1 for f in with_date if (f.shipped_at or f.completed_at).astimezone(tz).date() <= f.o.ship_date)
+    staged = [f for f in done if f.stages]
 
     def group(key) -> list[dict]:
         groups: dict[str, list[float]] = defaultdict(list)
@@ -254,10 +311,19 @@ def _fulfillment(fs: list[Fact], settings: Settings, tz: ZoneInfo) -> dict:
         "ship_date_met": _pct(met, len(with_date)),
         "ship_date_orders": len(with_date),
         "buckets": _lead_buckets(leads),
-        "by_channel": [{**g, "label": CHANNELS.get(g["name"], g["name"])} for g in group(lambda f: f.channel)],
+        "by_channel": [{**g, "label": tr(*CHANNELS[g["name"]]) if g["name"] in CHANNELS else g["name"]}
+                       for g in group(lambda f: f.channel)],
         "by_warehouse": group(lambda f: f.o.warehouse),
         "by_transport": group(lambda f: f.o.transport),
         "stock_issues": sum(1 for f in fs if f.stock_issue),
+        "from_wms": sum(1 for f in done if f.shipped_at),
+        "staged": len(staged),
+        "stages": [
+            {"key": k, "label": tr(zh[0], en[0]), "span": tr(zh[1], en[1]),
+             "median": _quantile(v := [f.stages[k] for f in staged], 0.5), "p90": _quantile(v, 0.9),
+             "mean": round(sum(v) / len(v), 2) if v else None}
+            for k, (zh, en) in STAGES.items()
+        ],
     }
 
 
@@ -353,6 +419,8 @@ def _order_row(f: Fact, now: datetime, tz: ZoneInfo) -> dict:
         "paid": f.paid, "pay_method": f.pay_method, "refunded": f.refunded,
         "created_at": local(o.created_at), "paid_at": local(f.paid_at), "ready_at": local(f.ready_at),
         "completed_at": local(f.completed_at), "canceled_at": local(f.canceled_at),
+        "released_at": local(f.released_at), "picked_at": local(f.picked_at), "shipped_at": local(f.shipped_at),
+        "wms_number": f.wms_number, "wms_status": f.wms_status,
         "ship_date": o.ship_date, "pay_by": o.pay_by,
         "lead_days": round(f.lead_days, 2) if f.lead_days is not None else None,
         "waiting_days": waiting,
@@ -406,7 +474,7 @@ def compute(
         "offline_pay_days_median": _quantile(
             [max(0.0, _days(f.o.created_at, f.paid_at)) for f in self_fs
              if f.paid_at and f.pay_method.lower() not in ONLINE], 0.5),
-        "methods": Counter(f.pay_method or "（无付款记录）" for f in self_fs if f.paid).most_common(),
+        "methods": Counter(f.pay_method or tr("（无付款记录）", "(no payment record)") for f in self_fs if f.paid).most_common(),
     }
 
     # What needs a person now, whatever the range — orders since launch; the
@@ -415,21 +483,23 @@ def compute(
     stale_open = sum(1 for f in counted if f.outcome == "open" and f.day < settings.launch_date)
     backlog = [f for f in open_now if f.ready_at and _days(f.ready_at, now) > settings.backlog_days]
     unpaid = [f for f in open_now if f.o.term == "Prepaid" and not f.paid]
+    # Where the orders that could ship are now: not yet released, or the WMS's status.
+    pipeline = Counter(f.wms_status or tr(*NOT_RELEASED) for f in open_now if f.ready_at)
     by_creator = Counter(f.o.creator or "—" for f in fs if f.channel != "self")
     states = Counter(f.o.state or "—" for f in fs)
 
     return {
         "run": {
             "pulled_at": snapshot.pulled_at, "as_of": as_of, "requests": snapshot.requests,
-            "warnings": snapshot.warnings, "payments_read": snapshot.payments_read,
+            "warnings": [saved(w, live.WARNINGS) for w in snapshot.warnings], "payments_read": snapshot.payments_read, "wms_read": snapshot.wms_read,
             "total": len(snapshot.orders), "login_corp": snapshot.login_corp,
         },
         "range": {"start": start, "end": end, "step": step, "launch": settings.launch_date,
                   "days": (end - start).days + 1, "timezone": settings.timezone,
                   "backlog_days": settings.backlog_days},
-        "channels": CHANNELS,
-        "outcomes": OUTCOMES,
-        "cancel_reasons": CANCEL_REASONS,
+        "channels": labels(CHANNELS),
+        "outcomes": labels(OUTCOMES),
+        "cancel_reasons": labels(CANCEL_REASONS),
         "excluded": {"tests": sum(1 for f in tests if start <= f.day <= end),
                      "customers": sum(1 for f in excluded if start <= f.day <= end)},
         "summary": {
@@ -449,6 +519,7 @@ def compute(
         "backlog": [_order_row(f, now, tz) for f in sorted(backlog, key=lambda f: f.ready_at)],
         "unpaid": [_order_row(f, now, tz) for f in sorted(unpaid, key=lambda f: f.o.created_at)],
         "stale_open": stale_open,
+        "pipeline": pipeline.most_common(),
         "by_creator": by_creator.most_common(),
         "by_state": states.most_common(15),
     }

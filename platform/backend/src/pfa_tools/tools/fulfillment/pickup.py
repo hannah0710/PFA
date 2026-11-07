@@ -20,6 +20,7 @@ from datetime import date
 from itertools import groupby
 from typing import Optional
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.tools.fulfillment.containers import READY, Matched
 from pfa_tools.tools.fulfillment.models import Order
 from pfa_tools.tools.fulfillment.scope import is_big_customer
@@ -65,10 +66,10 @@ def order_line(order: Order, as_of: date) -> str:
     ship = order.ship_date.strftime("%m/%d") if order.ship_date else "—"
     cancel = order.cancel_date.strftime("%m/%d") if order.cancel_date else "—"
     if order.cancel_date and order.cancel_date < as_of:
-        cancel += " ⚠已过"
+        cancel += tr(" ⚠已过", " ⚠passed")
     agent = f" @{order.agent_no}" if order.agent_no else ""
     po = f" PO#{order.po_number}" if order.po_number else ""
-    pending = " 【待审核】" if order.wait_audit else ""
+    pending = tr(" 【待审核】", " [Wait Auditing]") if order.wait_audit else ""
     return f"Ship {ship} / Cancel {cancel} {order.number}{agent}{po} {order.customer}{pending}"
 
 

@@ -29,6 +29,7 @@ order or product → nothing), hence the narrowing in 3.
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Optional
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.integrations.pfa import endpoints as ep
 from pfa_tools.integrations.pfa.client import PfaApiError, PfaClient
 from pfa_tools.integrations.pfa.ids import CORP_PFA
@@ -50,6 +51,13 @@ ALL_STATUSES = [ep.TRANSPORT_CANCELED, ep.TRANSPORT_WAIT, *LIVE_STATUSES, ep.TRA
 #: How the log words a target-warehouse change, in either language.
 WAREHOUSE_CHANGE = ("target warehouse change", "目标仓库变更")
 _NO_ID = "00000000-0000-0000-0000-000000000000"
+
+#: The warnings a pull saves, (Chinese, English) with `{}` for what's filled
+#: in. Saved in Chinese; the result shows them in the page's language
+#: (core.i18n.saved), old runs included.
+W_ORDERS = ("锁柜订单没查完：{}", "Not all locked orders were checked: {}")
+W_MOVES = ("改仓记录没查完：{}", "Not all warehouse-change logs were read: {}")
+WARNINGS = [W_ORDERS, W_MOVES]
 
 
 def _noop(stage: str, done: int = 0, total: int = 0) -> None:
@@ -73,7 +81,7 @@ def order_lock_filter(client: PfaClient, corp_id: str, warehouse_id: str) -> dic
         sort="updateTime", order="desc", page_size=1, max_pages=1,
     )
     if not products or not products[0].get("id"):
-        raise RuntimeError("商品主数据为空，拿不到订单查询的默认条件")
+        raise RuntimeError(tr("商品主数据为空，拿不到订单查询的默认条件", "The product master is empty; no default order query filter"))
     base = client.default_filter(ep.STOCK_SELECT_VIEW, productId=products[0]["id"], corpId=corp_id)
     return {**base, "corpId": corp_id, "warehouseId": warehouse_id, "statuses": ORDER_STATUSES, "productId": ""}
 
@@ -94,7 +102,7 @@ def fetch(
     }
 
     # 1. every overseas container still on its way
-    progress("运输单清单", 0, 0)
+    progress(tr("运输单清单", "Transport orders"), 0, 0)
     raw["transport_orders"] = client.paged(ep.TRANSPORT_ORDER_PAGED, transport_filter(client), sort="systemNumber", order="desc")
     containers = in_scope([container_from(r) for r in raw["transport_orders"]], settings.warehouse_list())
 
@@ -103,7 +111,7 @@ def fetch(
     subs = client.map(
         lambda cid: client.post(ep.TRANSPORT_ORDER_SUB_SELECT, id=cid) or [],
         ids,
-        lambda d, t: progress("柜内明细", d, t),
+        lambda d, t: progress(tr("柜内明细", "Container contents"), d, t),
     )
     raw["subs"] = dict(zip(ids, subs))
 
@@ -113,13 +121,13 @@ def fetch(
         except PfaApiError as exc:
             if exc.is_auth_error:
                 raise
-            raw["warnings"].append(f"锁柜订单没查完：{exc}")
+            raw["warnings"].append(W_ORDERS[0].format(exc))
     try:
         _fetch_moves(client, raw, containers, settings, past, progress)
     except PfaApiError as exc:
         if exc.is_auth_error:
             raise
-        raw["warnings"].append(f"改仓记录没查完：{exc}")
+        raw["warnings"].append(W_MOVES[0].format(exc))
     raw["requests"] = client.requests
     return raw
 
@@ -145,7 +153,7 @@ def _fetch_moves(client: PfaClient, raw: dict, containers: list[Container], sett
     logs = client.map(
         lambda cid: client.post(ep.OPERATION_INFO_SELECT, id=cid, sourceType=ep.OPERATION_SOURCE_TRANSPORT) or [],
         ids,
-        lambda d, t: progress("修改记录", d, t),
+        lambda d, t: progress(tr("修改记录", "Change logs"), d, t),
     )
     raw["logs"] = {
         cid: [e for e in rows if is_warehouse_change(str(e.get("description") or ""))]
@@ -170,7 +178,7 @@ def _fetch_moves(client: PfaClient, raw: dict, containers: list[Container], sett
             sort="systemNumber", max_pages=1,
         ),
         lost,
-        lambda d, t: progress("已离开在途的改仓柜", d, t),
+        lambda d, t: progress(tr("已离开在途的改仓柜", "Moved containers no longer in transit"), d, t),
     )
     raw["others"] = [r for cid, rows in zip(lost, found) for r in rows or [] if r.get("id") == cid]
     extra = [r["id"] for r in raw["others"]]
@@ -262,14 +270,14 @@ def _lock_orders(
         return
     for wid, corp in sorted({(w, c) for (w, _), c in keys.items()}):
         if wid not in raw["lock_filters"]:
-            progress("订单查询条件", 0, 0)
+            progress(tr("订单查询条件", "Order query filter"), 0, 0)
             raw["lock_filters"][wid] = order_lock_filter(client, corp, wid)
     todo = sorted(k for k in keys if f"{k[0]}|{k[1]}" not in raw["product_locks"])
     rows = client.map(
         lambda k: client.paged(ep.ORDER_LOCK_PAGED, {**raw["lock_filters"][k[0]], "productId": k[1]},
                                sort="createTime", order="desc"),
         todo,
-        lambda d, t: progress("锁货订单", d, t),
+        lambda d, t: progress(tr("锁货订单", "Orders holding stock"), d, t),
     )
     raw["product_locks"].update({f"{wid}|{pid}": r for (wid, pid), r in zip(todo, rows)})
 
@@ -292,7 +300,7 @@ def _lock_orders(
                 sort="systemNumber",
             ),
             pair_list,
-            lambda d, t: progress("订单锁在哪个柜", d, t),
+            lambda d, t: progress(tr("订单锁在哪个柜", "Which container each order is locked on"), d, t),
         )
         raw["expected_subs"].update({f"{oid}|{pid}": r for (oid, pid), r in zip(pair_list, expected)})
 
@@ -304,7 +312,7 @@ def _lock_orders(
     details = client.map(
         lambda oid: (client.get(ep.ORDER_DETAILS, id=oid) or {}).get("order") or {},
         waiting,
-        lambda d, t: progress("订单明细", d, t),
+        lambda d, t: progress(tr("订单明细", "Order details"), d, t),
     )
     raw["details"].update({oid: {k: v for k, v in d.items() if k != "subs"} for oid, d in zip(waiting, details)})
 

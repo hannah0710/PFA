@@ -1,4 +1,4 @@
-import { query, request } from './http';
+import { download, query, request } from './http';
 
 export type Group = 'late' | 'stuck' | 'orders' | 'moved';
 export type Severity = 'high' | 'medium' | 'low';
@@ -198,5 +198,5 @@ export const api = {
 	settings: () => request<{ current: Settings; defaults: Settings }>('GET', `${BASE}/settings`),
 	saveSettings: (s: Settings) => request<{ current: Settings; defaults: Settings }>('PUT', `${BASE}/settings`, s),
 	resetSettings: () => request<{ current: Settings; defaults: Settings }>('POST', `${BASE}/settings/reset`),
-	exportUrl: (run?: string | null) => `${BASE}/export${query({ run })}`
+	exportUrl: (run?: string | null) => `${BASE}/export${download({ run })}`
 };

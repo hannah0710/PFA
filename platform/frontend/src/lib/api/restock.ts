@@ -1,4 +1,5 @@
-import { query, request } from './http';
+import { i18n } from '$lib/i18n.svelte';
+import { download, query, request } from './http';
 import type { Job } from './fulfillment';
 
 export interface TabSummary {
@@ -191,10 +192,10 @@ export const restockApi = {
 	fetchPending: (d: string) => request<Job>('POST', `${BASE}/pending/fetch`, { d }),
 	fetchReleaseOrders: (d: string) => request<Job>('POST', `${BASE}/release-orders/fetch`, { d }),
 	job: (id: string) => request<Job>('GET', `${BASE}/jobs/${id}`),
-	exportUrl: (d: string) => `${BASE}/export${query({ d })}`,
+	exportUrl: (d: string) => `${BASE}/export${download({ d })}`,
 	/** Just the list 操作清单 shows under these filters. */
 	exportListUrl: (d: string, f: { wh: string[]; tab: string[]; all: boolean; onlyBoss: boolean }) => {
-		const sp = new URLSearchParams({ d, scope: 'filtered', all: f.all ? '1' : '0', only_boss: f.onlyBoss ? '1' : '0' });
+		const sp = new URLSearchParams({ d, scope: 'filtered', all: f.all ? '1' : '0', only_boss: f.onlyBoss ? '1' : '0', lang: i18n.lang });
 		for (const w of f.wh) sp.append('wh', w);
 		for (const t of f.tab) sp.append('tab', t);
 		return `${BASE}/export?${sp}`;

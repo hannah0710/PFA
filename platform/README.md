@@ -296,6 +296,25 @@ minute; later pulls reuse the logs of orders that were already closed.
    - Stripe payments carry the US wall clock at UTC−7 labelled +08:00.
      Read that way, 11526 is paid 23 s after checkout.
    - Check and wire payments carry only a date (midnight Pacific).
+   - Home/Index's company list leaves out the company the login is on, so
+     the company to switch back to (MY SALES, MY TRADING) is looked up by
+     name. If there is no way back, the pull doesn't switch at all.
+4. wms.pfa.com, after switching back, with the same token and the header
+   `service: WMS`: the wholesale outbound orders (`SOOrderPaged`) of the
+   warehouses PFA.com orders ship from. These are MY SALES' Ethel and Heller,
+   and MY TRADING's Vernon 2640, read by putting `corpId` in the filter.
+   - The rows are matched by the fulfilling company's order number
+     (`externalNumber` "@93482").
+   - Each row's `SOOrderDetails` gives every line's allocate, pick and ship
+     time. The order-level `deliveryTime` is rewritten whenever the biz
+     order is edited later; the lines' `shippedTime` isn't.
+   - Details are read only for shipped rows, at most 40 new ones a pull,
+     newest first, and kept from then on. After about 210 WMS detail
+     requests in a couple of minutes, every pfa.com host refused this
+     machine's connections for about four minutes. So the history fills in
+     over a few pulls; until then those orders have no stages.
+   - A WMS failure only adds a warning. Ship time then falls back to the
+     portal's completion time.
 
 **Channel** (`compute.py`), one per order:
 - **销售报价单下单**: the order links a CQ sales quotation.
@@ -314,9 +333,20 @@ everyone who audited an order.
 
 Completion rate = completed ÷ (completed + cancelled). Open orders are left out.
 
-**Ship time** = completed − ready. A Prepaid order is ready once paid. If the
-payment was entered after the order shipped, it is ready from the audit
-instead. Any other order is ready once audited.
+**Ship time** = shipped − ready.
+- *Shipped* is the WMS time of the outbound order's last line, or else the
+  portal's completion. Both are the same moment: the system completes the
+  order when the WMS ships it.
+- *Ready*: a Prepaid order is ready once paid. If the payment was entered
+  after the order shipped, it is ready from the audit instead. Any other
+  order is ready once audited.
+
+With the WMS times, ship time splits into four back-to-back stages, whose
+means add up to the mean ship time:
+- 下发仓库: ready → the WMS gets the outbound order;
+- 等待分配: → allocation starts;
+- 分配拣货: → the last line is picked;
+- 拣货到出库: → the last line ships.
 
 **Customers.** Lifetime numbers use every PFA.com order. New vs returning
 goes by the date of the first order.
@@ -330,7 +360,8 @@ excluded customers (default `PFA Technology LLC`, the company's own orders).
 Both are set in 设置.
 
 **What needs someone now** covers orders created since the launch date only:
-- *待发货积压*: ready more than N days and not completed;
+- *待发货积压*: ready more than N days and not completed, with where each
+  one is in the WMS (not released yet, Wait Allocate, Allocated, Picked …);
 - *待付款*: Prepaid and unpaid.
 
 Older orders that never closed are only counted.

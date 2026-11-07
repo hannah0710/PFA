@@ -4,12 +4,14 @@ exceptions. Pure: same snapshot + settings, same result."""
 from datetime import date, timedelta
 from typing import Optional
 
+from pfa_tools.core.i18n import is_en, saved, tr
 from pfa_tools.tools.transit import exceptions, unload
 from pfa_tools.tools.transit.models import Container, Snapshot
 from pfa_tools.tools.transit.scope import in_scope
-from pfa_tools.tools.transit.settings import WEEKDAYS, Settings
+from pfa_tools.tools.transit.settings import WEEKDAYS, WEEKDAYS_EN, Settings
+from pfa_tools.tools.transit.sources import live as live_source
 
-UNASSIGNED = "未指定仓"
+UNASSIGNED = ("未指定仓", "No warehouse")
 SOON_DAYS = 7
 PRESSURE_DAYS = 14
 
@@ -19,7 +21,7 @@ def _container_row(c: Container, settings: Settings, as_of: date, issues: list[e
     return {
         "id": c.id, "key": c.key, "container": c.container, "shipment": c.shipment,
         "loading_order": c.loading_order, "note": c.note,
-        "warehouse": c.warehouse or UNASSIGNED, "destination": c.destination, "origin": c.origin,
+        "warehouse": c.warehouse or tr(*UNASSIGNED), "destination": c.destination, "origin": c.origin,
         "status": c.status, "status_name": c.status_name, "on_water": c.on_water, "receiving": c.receiving,
         "parcel": c.parcel,
         "departure": c.departure, "eta": c.eta, "arrive": arrive, "arrived": c.arrived,
@@ -62,7 +64,7 @@ def compute(snapshot: Snapshot, settings: Settings, as_of: Optional[date] = None
 
     live = [r for r in rows if not r["stale"] and not r["parcel"]]
     soon_end = as_of + timedelta(days=SOON_DAYS)
-    warehouses = sorted({r["warehouse"] for r in rows}, key=lambda w: (w == UNASSIGNED, w))
+    warehouses = sorted({r["warehouse"] for r in rows}, key=lambda w: (w == tr(*UNASSIGNED), w))
     summary = {
         "on_water": sum(1 for r in live if r["on_water"]),
         "receiving": sum(1 for r in live if r["receiving"]),
@@ -85,10 +87,10 @@ def compute(snapshot: Snapshot, settings: Settings, as_of: Optional[date] = None
     }
     return {
         "run": {"pulled_at": snapshot.pulled_at, "as_of": as_of, "requests": snapshot.requests,
-                "warnings": snapshot.warnings, "total": len(snapshot.containers)},
+                "warnings": [saved(w, live_source.WARNINGS) for w in snapshot.warnings], "total": len(snapshot.containers)},
         "summary": summary,
         "warehouses": warehouses,
-        "weekdays": WEEKDAYS,
+        "weekdays": WEEKDAYS_EN if is_en() else WEEKDAYS,
         "containers": rows,
         "calendar": [
             {"warehouse": w, "week": settings.week(w), "days": [d.model_dump() for d in days]}
@@ -96,5 +98,5 @@ def compute(snapshot: Snapshot, settings: Settings, as_of: Optional[date] = None
         ],
         "issues": [i.model_dump() for i in issues],
         "moves": [m.model_dump() for m in moves],
-        "groups": exceptions.GROUPS,
+        "groups": exceptions.group_labels(),
     }

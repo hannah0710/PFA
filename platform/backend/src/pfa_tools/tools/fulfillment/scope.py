@@ -13,6 +13,7 @@ customers'.
 from datetime import date, timedelta
 from typing import Optional
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.integrations.pfa.ids import CUSTOMER_IDS
 from pfa_tools.tools.fulfillment.models import Order, norm_name
 from pfa_tools.tools.fulfillment.settings import Settings
@@ -24,6 +25,20 @@ OUT_INTERCOMP = "Inter-comp"
 OUT_NO_WAIT_AUDIT = "不含待审核"
 OUT_WAIT_AUDIT_OVERDUE = "待审核逾期太久"
 OUT_WAIT_AUDIT_NOT_BIG = "待审核非大客户"
+OUT_EN = {
+    OUT_NO_SHIP_DATE: "No ship date",
+    OUT_BEYOND_WINDOW: "Beyond the window",
+    OUT_EXCLUDED: "Excluded customer",
+    OUT_INTERCOMP: "Inter-comp",
+    OUT_NO_WAIT_AUDIT: "Wait Auditing left out",
+    OUT_WAIT_AUDIT_OVERDUE: "Wait Auditing overdue too long",
+    OUT_WAIT_AUDIT_NOT_BIG: "Wait Auditing, not a big customer",
+}
+
+
+def reason_label(reason: str) -> str:
+    """Why an order is out, in the request's language."""
+    return tr(reason, OUT_EN.get(reason, reason))
 
 
 def _matches(order: Order, names: list[str]) -> bool:

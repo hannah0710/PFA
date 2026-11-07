@@ -3,6 +3,7 @@
 One process, a few long jobs at a time — a dict and a thread each is enough.
 """
 
+import contextvars
 import threading
 import traceback
 import uuid
@@ -47,7 +48,9 @@ _lock = threading.Lock()
 
 def start(tool: str, label: str, work: Callable[[Job], Any]) -> Job:
     """Run `work(job)` in a thread. Its return value becomes `job.result`;
-    an exception's message becomes `job.message` and the job fails."""
+    an exception's message becomes `job.message` and the job fails. The
+    thread keeps the caller's context, so its messages are in the language
+    of the page that started it."""
     job = Job(id=uuid.uuid4().hex[:12], tool=tool, label=label)
     with _lock:
         _jobs[job.id] = job
@@ -63,7 +66,8 @@ def start(tool: str, label: str, work: Callable[[Job], Any]) -> Job:
         finally:
             job.finished_at = datetime.now().isoformat(timespec="seconds")
 
-    threading.Thread(target=run, daemon=True).start()
+    context = contextvars.copy_context()
+    threading.Thread(target=lambda: context.run(run), daemon=True).start()
     return job
 
 

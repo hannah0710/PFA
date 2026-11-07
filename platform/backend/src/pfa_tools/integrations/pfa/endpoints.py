@@ -9,10 +9,13 @@ chunks it loads).
 
 LOGIN_URL = "https://biz.pfa.com/login"
 BIZ_HOST = "https://bizserv.pfa.com"
+#: wms.pfa.com's API: same login token, but the "service" header is WMS_SERVICE.
+WMS_HOST = "https://wmsserv.pfa.com"
 
 #: Request headers the SPA sends; the token goes under IDENTITY_KEY.
 IDENTITY_KEY = "ide"
 SERVICE = "YWGFX"
+WMS_SERVICE = "WMS"
 LANG_EN = "83713766-C9E0-4B3C-BD6D-0808836ADC45_en"
 
 LOGIN_TIMEOUT_SECONDS = 300
@@ -121,3 +124,19 @@ HOME_INDEX = f"{BIZ_HOST}/Home/Index"
 #: The old token stops working, and the account's current company changes in
 #: every other session too (the person's own Chrome) — switch back after.
 CHANGE_LOGIN_CORP = "https://baseserv.pfa.com/Home/ChangeLoginCorp"
+
+# --- wms.pfa.com: outbound (SO) orders ----------------------------------------
+
+#: Wholesale outbound orders' page model (its filter). Its rows only answer
+#: with a warehouseId (the default all-zero id lists nothing); corpId picks
+#: the owning company, so MY TRADING's orders read from a MY SALES login.
+#: `externalNumber` is a substring match on the biz order number ("@93482"
+#: for an order a company fulfils for PFA.com).
+WMS_SO_MANAGE = f"{WMS_HOST}/SOOrders/SOOrderWholesaleManage"
+WMS_SO_PAGED = f"{WMS_HOST}/SOOrders/SOOrderPaged"
+#: GET ?id= → {soOrder}. Its allocateSubs carry each line's createTime
+#: (allocated), pickTime and shippedTime. The order's own deliveryTime is
+#: rewritten when the biz order is edited later, the lines' shippedTime isn't.
+WMS_SO_DETAILS = f"{WMS_HOST}/SOOrders/SOOrderDetails"
+WMS_SO_CANCELED = 0
+WMS_SO_SHIPPED = 160

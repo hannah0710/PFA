@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 
 from pfa_tools.core import jobs
+from pfa_tools.core.i18n import field, tr
 from pfa_tools.integrations.pfa.auth import tokens
 from pfa_tools.integrations.pfa.ids import WAREHOUSES
 from pfa_tools.tools.fulfillment import arrived, export, runs, service
@@ -22,7 +23,7 @@ TOOL = "fulfillment"
 def _run_id(run: Optional[str], warehouse: Optional[str]) -> str:
     run_id = run or runs.latest(warehouse)
     if not run_id:
-        raise HTTPException(404, "还没有拉过数据")
+        raise HTTPException(404, tr("还没有拉过数据", "Nothing pulled yet"))
     return run_id
 
 
@@ -30,7 +31,7 @@ def _result(run_id: str, window: Optional[int], sort: Optional[str], settings: O
     try:
         return service.result(run_id, settings, window_days=window, sort=sort)
     except FileNotFoundError:
-        raise HTTPException(404, f"找不到这次拉取：{run_id}")
+        raise HTTPException(404, tr(f"找不到这次拉取：{run_id}", f"No such pull: {run_id}"))
 
 
 @router.get("/meta")
@@ -40,8 +41,8 @@ def meta() -> dict:
         "logged_in": tokens.logged_in,
         "running": (jobs.running(TOOL).as_dict() if jobs.running(TOOL) else None),
         "settings_groups": [
-            {"group": g, "fields": [{"name": n, **meta} for n, meta in fields]}
-            for g, fields in settings_mod.fields_by_group()
+            {"group": field(fields[0][1])["group"], "fields": [{"name": n, **field(meta)} for n, meta in fields]}
+            for _, fields in settings_mod.fields_by_group()
         ],
     }
 
@@ -81,10 +82,10 @@ def trial(
 def fetch(body: dict = Body(...)) -> dict:
     warehouse = body.get("warehouse")
     if warehouse not in WAREHOUSES:
-        raise HTTPException(400, f"不支持的仓库：{warehouse}")
+        raise HTTPException(400, tr(f"不支持的仓库：{warehouse}", f"Unsupported warehouse: {warehouse}"))
     if jobs.running(TOOL):
         return jobs.running(TOOL).as_dict()
-    job = jobs.start(TOOL, f"拉取 {warehouse}", lambda j: service.pull(warehouse, j))
+    job = jobs.start(TOOL, tr(f"拉取 {warehouse}", f"Pull {warehouse}"), lambda j: service.pull(warehouse, j))
     return job.as_dict()
 
 
@@ -92,7 +93,7 @@ def fetch(body: dict = Body(...)) -> dict:
 def job_status(job_id: str) -> dict:
     job = jobs.get(job_id)
     if job is None:
-        raise HTTPException(404, "没有这个任务")
+        raise HTTPException(404, tr("没有这个任务", "No such job"))
     return job.as_dict()
 
 
@@ -107,7 +108,7 @@ def get_arrived(warehouse: str) -> dict:
 def put_arrived(body: dict = Body(...)) -> dict:
     warehouse = body.get("warehouse")
     if warehouse not in WAREHOUSES:
-        raise HTTPException(400, f"不支持的仓库：{warehouse}")
+        raise HTTPException(400, tr(f"不支持的仓库：{warehouse}", f"Unsupported warehouse: {warehouse}"))
     text = str(body.get("text") or "")
     arrived.save_text(warehouse, text)
     return get_arrived(warehouse)
@@ -144,8 +145,8 @@ def export_xlsx(
 ) -> Response:
     out = _result(_run_id(run, warehouse), window, sort)
     data = export.warehouse_workbook(out) if version == "warehouse" else export.sales_workbook(out)
-    label = "仓库版" if version == "warehouse" else "销售版"
-    name = f"{out['run']['warehouse']}_履约建议_{label}_{out['run']['as_of']}.xlsx"
+    label = tr("仓库版", "warehouse") if version == "warehouse" else tr("销售版", "sales")
+    name = f"{out['run']['warehouse']}_" + tr("履约建议", "fulfillment") + f"_{label}_{out['run']['as_of']}.xlsx"
     return Response(
         data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

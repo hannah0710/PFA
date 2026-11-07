@@ -50,14 +50,14 @@ def _offset_hours() -> int:
 
 
 class PfaClient:
-    def __init__(self, token: str, timeout: float = 120.0, concurrency: int = 6):
+    def __init__(self, token: str, timeout: float = 120.0, concurrency: int = 6, service: str = SERVICE):
         self.concurrency = max(1, concurrency)
         self.requests = 0
         self._client = httpx.Client(
             timeout=timeout,
             headers={
                 IDENTITY_KEY: token,
-                "service": SERVICE,
+                "service": service,
                 "lang": LANG_EN,
                 "offset_hours": str(_offset_hours()),
             },

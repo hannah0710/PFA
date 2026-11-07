@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from pfa_tools.core.config import APP_NAME, FRONTEND_BUILD
+from pfa_tools.core.i18n import LangMiddleware
 from pfa_tools.tools.fulfillment.api import router as fulfillment_router
 from pfa_tools.tools.pfacom.api import router as pfacom_router
 from pfa_tools.tools.restock.api import router as restock_router
@@ -16,6 +17,7 @@ from pfa_tools.tools.transit.api import router as transit_router
 
 def create_app(frontend: Path = FRONTEND_BUILD) -> FastAPI:
     app = FastAPI(title=APP_NAME)
+    app.add_middleware(LangMiddleware)
     app.include_router(fulfillment_router)
     app.include_router(restock_router)
     app.include_router(transit_router)

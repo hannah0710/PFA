@@ -6,6 +6,7 @@ The result is plain JSON-able dicts, the API's response as is.
 from datetime import date, timedelta
 from typing import Optional
 
+from pfa_tools.core.i18n import saved, tr
 from pfa_tools.tools.fulfillment import arrived as arrived_mod
 from pfa_tools.tools.fulfillment import classify as classify_mod
 from pfa_tools.tools.fulfillment import containers as containers_mod
@@ -15,15 +16,22 @@ from pfa_tools.tools.fulfillment.classify import A, B, C
 from pfa_tools.tools.fulfillment.containers import PARTIAL, READY, WAITING
 from pfa_tools.tools.fulfillment.models import Order, Snapshot
 from pfa_tools.tools.fulfillment.settings import Settings
+from pfa_tools.tools.fulfillment.sources import live
 
+#: A C line's state and a C order's status: (Chinese, English). The `_zh`
+#: fields carry the label in the request's language.
 STATE_ZH = {
-    containers_mod.LINE_COVERED: "已到柜可满足",
-    containers_mod.LINE_NOT_ARRIVED: "柜子未到",
-    containers_mod.LINE_SHORT_LOCKED: "锁定数量不足",
-    containers_mod.LINE_NO_LOCK: "没有锁在途",
-    containers_mod.LINE_BY_ITEM: "已到柜（按货号，需锁货）",
+    containers_mod.LINE_COVERED: ("已到柜可满足", "Covered by arrived containers"),
+    containers_mod.LINE_NOT_ARRIVED: ("柜子未到", "Container not arrived"),
+    containers_mod.LINE_SHORT_LOCKED: ("锁定数量不足", "Not enough locked"),
+    containers_mod.LINE_NO_LOCK: ("没有锁在途", "Nothing locked in transit"),
+    containers_mod.LINE_BY_ITEM: ("已到柜（按货号，需锁货）", "Arrived (matched by item, needs locking)"),
 }
-STATUS_ZH = {READY: "已到柜，可整单履约", PARTIAL: "部分已到，仍在等其他柜", WAITING: "所需柜子都未到"}
+STATUS_ZH = {
+    READY: ("已到柜，可整单履约", "Arrived, whole order can ship"),
+    PARTIAL: ("部分已到，仍在等其他柜", "Partly arrived, waiting on other containers"),
+    WAITING: ("所需柜子都未到", "None of its containers arrived"),
+}
 
 
 def _d(value: Optional[date]) -> Optional[str]:
@@ -94,7 +102,7 @@ def compute(
         item = _order(o, as_of, settings, tier)
         item["needs_lock"] = tier == B
         # A Wait Auditing order can only be locked once it's confirmed.
-        item["lock_note"] = "需确认后再锁货" if o.wait_audit and tier == B else ""
+        item["lock_note"] = tr("需确认后再锁货", "Lock once confirmed") if o.wait_audit and tier == B else ""
         # B: the lines to lock from unlocked stock first.
         item["to_lock"] = [
             {"item": s.item, "name": names.get(s.item, ""), "quantity": s.quantity,
@@ -125,16 +133,17 @@ def compute(
             "past_cancel": r.past_cancel,
             "order_lines": [
                 pickup_mod.order_line(by_no[n], as_of)
-                + (" 【按货号匹配，需锁货】" if (n, r.key) in matched.by_item else "")
+                + (tr(" 【按货号匹配，需锁货】", " [matched by item, needs locking]") if (n, r.key) in matched.by_item else "")
                 for n in r.orders
             ],
             "waiting_orders": r.waiting_orders,
             "contents": contents.get(r.key, []),
             # What's in a container nobody waits on — why it isn't urgent.
-            "contents_text": "；".join(
-                f"{c['item']} {c['quantity']:,.0f} 件" + (f" · 客户订单 {c['customer_order']}" if c.get("customer_order") else "")
+            "contents_text": tr("；", "; ").join(
+                f"{c['item']} {c['quantity']:,.0f} " + tr("件", "pcs")
+                + (tr(" · 客户订单 ", " · customer order ") + c["customer_order"] if c.get("customer_order") else "")
                 for c in contents.get(r.key, [])[:3] if c.get("quantity")
-            ) + ("；…" if len(contents.get(r.key, [])) > 3 else ""),
+            ) + (tr("；…", "; …") if len(contents.get(r.key, [])) > 3 else ""),
         })
 
     # --- view 3: C orders, gaps and anomalies --------------------------------
@@ -144,12 +153,12 @@ def compute(
             continue
         item = _order(o, as_of, settings, C)
         item["status"] = matched.status.get(o.number, WAITING)
-        item["status_zh"] = STATUS_ZH[item["status"]]
+        item["status_zh"] = tr(*STATUS_ZH[item["status"]])
         item["lines"] = []
         for lm in matched.lines_of(o.number):
             item["lines"].append({
                 "item": lm.item, "name": names.get(lm.item, ""), "remaining": lm.remaining,
-                "locked": lm.locked, "state": lm.state, "state_zh": STATE_ZH[lm.state],
+                "locked": lm.locked, "state": lm.state, "state_zh": tr(*STATE_ZH[lm.state]),
                 "containers": [matched.containers[k].label() for k in lm.containers],
                 "arrived": [matched.containers[k].label() for k in lm.arrived],
                 "stale": [matched.containers[k].label() for k in lm.stale],
@@ -183,7 +192,7 @@ def compute(
         "run": {
             "warehouse": snapshot.warehouse, "pulled_at": snapshot.pulled_at.isoformat(),
             "as_of": _d(as_of), "source": snapshot.source, "horizon_days": snapshot.horizon_days,
-            "requests": snapshot.requests, "warnings": snapshot.warnings,
+            "requests": snapshot.requests, "warnings": [saved(w, live.WARNINGS) for w in snapshot.warnings],
         },
         "window_days": window,
         "sort": settings.pickup_sort,
@@ -195,7 +204,7 @@ def compute(
             "grace_days": settings.eta_grace_days,
         },
         "summary": {
-            "orders": len(orders), "excluded": excluded,
+            "orders": len(orders), "excluded": {scope.reason_label(k): n for k, n in excluded.items()},
             "A": tiers.count(A), "B": tiers.count(B), "C": tiers.count(C),
             "ready": statuses.count(READY), "partial": statuses.count(PARTIAL), "waiting": statuses.count(WAITING),
             "overdue_now": sum(1 for x in ready_now if x["overdue_days"]),

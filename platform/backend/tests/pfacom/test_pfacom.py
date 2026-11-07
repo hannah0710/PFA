@@ -21,7 +21,7 @@ def order(number, created, *, status=16, pfa=False, quote="", customer="Acme", c
         "customerCode": "000001", "userName": user, "repName": "", "isPfaOrder": pfa, "isPlatform": pfa,
         "customerQuoteNumber": quote, "tradeTypeName": "External" if pfa else "Normal",
         "status": status, "statusName": str(status), "termTypeName": term, "transportTypeName": "Own Truck",
-        "warehouseName": warehouse, "externalCorpName": "MY SALES LLC", "externalNumber": "@1",
+        "warehouseName": warehouse, "externalCorpName": "MY SALES LLC", "externalNumber": f"@{number}",
         "amount": amount, "grossProfitAmount": amount * 0.3, "freightCustomer": 10.0, "quantity": 24,
         "paidAmount": 0, "invoiceStatusName": "", "createTime": created, "expectedDate": ship,
         "requirePayDate": None, "deliveryTime": delivered,
@@ -38,9 +38,18 @@ def pay(number, at, method="Stripe", amount=100.0, action="Collect", status="Suc
             "actionName": action, "statusName": status}
 
 
-def raw_of(orders, logs=None, collections=None, pulled="2026-11-06T12:00:00-08:00"):
+def raw_of(orders, logs=None, collections=None, wms=None, pulled="2026-11-06T12:00:00-08:00"):
     return {"pulled_at": pulled, "as_of": pulled[:10], "orders": orders, "logs": logs or {},
-            "collections": collections or [], "payments_read": True, "requests": 3, "warnings": []}
+            "collections": collections or [], "payments_read": True, "requests": 3, "warnings": [],
+            "wms": wms or [], "wms_read": wms is not None}
+
+
+def outbound(number, created, status, *lines):
+    """A WMS outbound order (as the pull keeps it) for order `number`; lines
+    are (allocated, picked, shipped)."""
+    return {"id": f"so{number}", "number": f"SO{number}", "warehouseName": "Ethel", "externalNumber": f"@{number}",
+            "status": status, "statusName": {70: "Picked", 160: "Shipped"}[status], "createTime": created,
+            "lines": [{"createTime": a, "pickTime": p, "shippedTime": s} for a, p, s in lines]}
 
 
 def created_log(o, who):
@@ -98,7 +107,15 @@ def sample():
     old = order(9, "2025-09-01T03:00:00.000+08:00", status=10, quote="CQ1", customer="Shop C")
     old["_creator"] = STAFF
     add(old)
-    return raw_of(rows, logs, pays)
+    wms = [
+        # #4 out of the warehouse half a day before the portal marked it completed.
+        outbound(4, "2026-10-07T05:00:00.000+08:00", 160,
+                 ("2026-10-08T03:00:00.000+08:00", "2026-10-08T15:00:00.000+08:00", "2026-10-09T15:00:00.000+08:00"),
+                 ("2026-10-08T04:00:00.000+08:00", "2026-10-09T03:00:00.000+08:00", "2026-10-09T15:00:00.000+08:00")),
+        outbound(6, "2026-10-27T03:00:00.000+08:00", 70,
+                 ("2026-10-28T03:00:00.000+08:00", "2026-10-29T03:00:00.000+08:00", None)),
+    ]
+    return raw_of(rows, logs, pays, wms)
 
 
 SETTINGS = Settings(launch_date=date(2026, 9, 1))
@@ -133,8 +150,9 @@ def test_payment_time_lead_and_touch():
     assert (o["1"]["created_at"], o["1"]["paid_at"]) == ("2026-09-30T12:00", "2026-09-30T12:05")
     assert o["1"]["lead_days"] == round(2 - 5 / 1440, 2)
     assert o["1"]["touched_by"] == [STAFF]
-    # NET30: ready once audited.
-    assert o["4"]["lead_days"] == 3.0
+    # NET30: ready once audited; out when the WMS shipped its last line.
+    assert o["4"]["lead_days"] == 2.5
+    assert (o["4"]["shipped_at"], o["4"]["wms_status"]) == ("2026-10-09T00:00", "Shipped")
     # Check entered after shipping: ready falls back to the audit.
     assert o["7"]["lead_days"] == 3.0
 
@@ -142,13 +160,125 @@ def test_payment_time_lead_and_touch():
 def test_fulfillment_and_lists():
     r = result()
     f = r["fulfillment"]
-    assert f["orders"] == 3 and f["median"] == 3.0
+    assert f["orders"] == 3 and f["median"] == 2.5
     assert f["on_target"] == 1.0  # all within the default 3 days
     assert (f["ship_date_orders"], f["ship_date_met"]) == (2, 0.5)  # #4 shipped after its ship date
     assert sum(b["count"] for b in f["buckets"]) == 3
     assert [o["number"] for o in r["backlog"]] == ["6"]  # paid 10-26, still preparing on 11-06
+    assert r["backlog"][0]["wms_status"] == "Picked" and r["backlog"][0]["shipped_at"] is None
+    assert r["pipeline"] == [("Picked", 1)]
     assert [o["number"] for o in r["unpaid"]] == ["5"]
     assert r["stale_open"] == 1  # #9, open since before launch
+
+
+def test_stages_add_up_to_the_lead():
+    f = result()["fulfillment"]
+    assert (f["from_wms"], f["staged"]) == (1, 1)
+    # Audited 10-07 03:00 → released 05:00 → first line allocated 10-08 03:00
+    # → last picked 10-09 03:00 → last shipped 15:00 (Beijing).
+    stages = {s["key"]: s["mean"] for s in f["stages"]}
+    assert stages == {"release": round(2 / 24, 2), "queue": round(22 / 24, 2), "pick": 1.0, "ship": 0.5}
+
+
+def test_wms_pull_matches_and_reuses_shipped(monkeypatch):
+    calls = []
+
+    class Client:
+        requests = 0
+
+        def __init__(self, token, concurrency=6, service=""):
+            assert service == "WMS"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def default_filter(self, url):
+            return {"warehouseId": None}
+
+        def paged(self, url, f, **kw):
+            calls.append(f["warehouseId"])
+            return [
+                {"id": "s1", "externalNumber": "@1", "status": 160, "createTime": "2026-10-01"},
+                {"id": "s2", "externalNumber": "@2", "status": 70, "createTime": "2026-10-02"},  # not out yet
+                {"id": "s3", "externalNumber": "@99", "status": 160},  # not a PFA.com order
+                {"id": "s4", "externalNumber": "@2", "status": 0},  # cancelled
+                {"id": "s5", "externalNumber": "@3", "status": 160, "createTime": "2026-10-03"},
+                {"id": "s6", "externalNumber": "@4", "status": 160, "createTime": "2026-10-04"},
+            ]
+
+        def get(self, url, id):
+            return {"soOrder": {"allocateSubs": [{"createTime": "t", "pickTime": "p", "shippedTime": None}]}}
+
+        def map(self, fn, items, progress=None):
+            self.asked = [r["id"] for r in items]
+            calls.append(self.asked)
+            return [fn(r) for r in items]
+
+    monkeypatch.setattr(live, "PfaClient", Client)
+    monkeypatch.setattr(live, "WMS_DETAILS_PER_PULL", 1)
+    raw = {"orders": [order(1, "2026-10-01T03:00:00+08:00"), order(2, "2026-10-02T03:00:00+08:00", warehouse="Nowhere"),
+                      order(3, "2026-10-03T03:00:00+08:00"), order(4, "2026-10-04T03:00:00+08:00")],
+           "warnings": [], "requests": 0}
+    previous = {"wms": [{"id": "s1", "status": 160, "lines": [{"shippedTime": "old"}]}]}
+    live._wms("tok", 6, raw, previous, live._noop)
+    # Only known warehouses; s1's lines kept; s2 not shipped; one new detail a pull, newest first.
+    assert calls == [live.WMS_WAREHOUSES["Ethel"][0], ["s6"]]
+    assert [r["id"] for r in raw["wms"]] == ["s1", "s2", "s5", "s6"] and raw["wms_read"]
+    lines = {r["id"]: r["lines"] for r in raw["wms"]}
+    assert lines["s1"] == [{"shippedTime": "old"}] and lines["s2"] is None and lines["s5"] is None
+    assert lines["s6"] == [{"createTime": "t", "pickTime": "p", "shippedTime": None}]
+    assert "Nowhere" in raw["warnings"][0]
+
+
+def test_wms_failure_only_warns(monkeypatch):
+    import httpx
+
+    class Client:
+        def __init__(self, *a, **kw):
+            raise httpx.RemoteProtocolError("Server disconnected")
+
+    monkeypatch.setattr(live, "PfaClient", Client)
+    raw = {"orders": [order(1, "2026-10-01T03:00:00+08:00")], "warnings": [], "requests": 0}
+    live._wms("tok", 6, raw, None, live._noop)
+    assert "wms" not in raw and "仓库出库记录没有读到" in raw["warnings"][0]
+
+
+def test_fetch_switches_back_to_a_company_missing_from_the_list(monkeypatch):
+    from pfa_tools.integrations.pfa import endpoints as ep
+    from pfa_tools.integrations.pfa.ids import CORP_MS, CORP_PFACOM
+
+    switched, wms_token = [], []
+
+    class Client:
+        requests = 0
+
+        def __init__(self, token, concurrency=6):
+            self.token = token
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def get(self, url, **kw):
+            # The list leaves out the company the login is on.
+            return {"corpName": "MY SALES LLC", "corps": [{"key": CORP_PFACOM, "name": "PFA.com"}]}
+
+        def post(self, url, corpId):
+            assert url == ep.CHANGE_LOGIN_CORP
+            switched.append((self.token, corpId))
+            return {"value": {"identity": f"tok-{len(switched)}"}}
+
+    monkeypatch.setattr(live, "PfaClient", Client)
+    monkeypatch.setattr(live, "_pull", lambda client, raw, *a, **kw: None)
+    monkeypatch.setattr(live, "_wms", lambda token, *a: wms_token.append(token))
+    raw, token = live.fetch("tok-0")
+    assert switched == [("tok-0", CORP_PFACOM), ("tok-1", CORP_MS)]
+    assert token == "tok-2" and wms_token == ["tok-2"] and not raw["warnings"]
 
 
 def test_customers_and_repurchase():
