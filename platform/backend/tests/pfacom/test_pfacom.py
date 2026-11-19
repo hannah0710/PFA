@@ -157,6 +157,21 @@ def test_payment_time_lead_and_touch():
     assert o["7"]["lead_days"] == 3.0
 
 
+def test_partial_payment_is_not_paid():
+    raw = sample()
+    # #5 is Prepaid and open: store credit covers $40 of $100.
+    raw["collections"].append(pay(5, "2026-10-08T03:00:00.000+08:00", method="Fund Balance", amount=40.0))
+    r = compute(live.build(raw), SETTINGS)
+    o = by_number(r)["5"]
+    assert (o["paid"], o["partial"], o["collected"], o["ready_at"]) == (False, True, 40.0, None)
+    assert "5" in [x["number"] for x in r["unpaid"]] and "5" not in [x["number"] for x in r["backlog"]]
+    # The rest arrives later: paid, and ready from that payment.
+    raw["collections"].append(pay(5, "2026-10-09T03:00:00.000+08:00", method="Check", amount=60.0))
+    o = by_number(compute(live.build(raw), SETTINGS))["5"]
+    assert (o["paid"], o["partial"], o["paid_at"]) == (True, False, o["ready_at"])
+    assert o["paid_at"] == "2026-10-08T12:00"  # 10-09 03:00 Beijing in Pacific time
+
+
 def test_fulfillment_and_lists():
     r = result()
     f = r["fulfillment"]

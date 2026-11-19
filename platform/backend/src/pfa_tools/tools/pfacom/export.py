@@ -52,7 +52,7 @@ def _orders(wb: Workbook, title: str, result: dict, rows: list[dict]) -> None:
     ], [
         [o["number"], o["created_at"], o["customer"], o["state"], ch[o["channel"]], o["quote_number"], o["creator"], o["rep"],
          o["status"], oc[o["outcome"]], why.get(o["cancel_reason"], ""), o["canceled_by"],
-         o["term"], tr("是", "Yes") if o["paid"] else tr("否", "No"), o["pay_method"], o["paid_at"], o["amount"], o["margin"], o["freight"],
+         o["term"], (tr("是", "Yes") if o["paid"] else tr(f"部分（{o['collected']}）", f"Part ({o['collected']})") if o["partial"] else tr("否", "No")), o["pay_method"], o["paid_at"], o["amount"], o["margin"], o["freight"],
          o["warehouse"], o["transport"], o["ship_date"], o["ready_at"], o["released_at"], o["picked_at"], o["shipped_at"],
          o["completed_at"], o["lead_days"],
          o["waiting_days"], "、".join(o["touched_by"]), o["stock_issue"], o["external"]]

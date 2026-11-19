@@ -175,7 +175,7 @@
 							</td>
 							<td class="num">{money(o.amount)}</td>
 							<td class="small">
-								{#if o.paid}{t('已付', 'Paid')}{o.pay_method ? ` · ${o.pay_method}` : ''}{:else}<span class="red">{t('未付', 'Unpaid')}</span>{/if}
+								{#if o.paid}{t('已付', 'Paid')}{o.pay_method ? ` · ${o.pay_method}` : ''}{:else if o.partial}<span class="red">{t('部分付款', 'Part paid')}</span><div class="text-muted">{money(o.collected)} / {money(o.amount)}{o.pay_method ? ` · ${o.pay_method}` : ''}</div>{:else}<span class="red">{t('未付', 'Unpaid')}</span>{/if}
 								<div class="text-muted">{o.term === 'Prepaid' ? t('预付款', 'Prepaid') : t(`账期 ${o.term}`, `Terms ${o.term}`)}</div>
 							</td>
 							<td class="small nowrap">{when(o.ready_at)}</td>
@@ -205,7 +205,7 @@
 							<td>{o.customer}</td>
 							<td class="small nowrap"><i class="dot" style="background:{COLOR[o.channel]}"></i>{r.channels[o.channel]}{#if o.channel !== 'self'}<div class="text-muted">{o.creator}</div>{/if}</td>
 							<td class="small">{o.status}</td>
-							<td class="num">{money(o.amount)}</td>
+							<td class="num">{money(o.amount)}{#if o.partial}<div class="text-muted small">{t('已付', 'paid')} {money(o.collected)}</div>{/if}</td>
 							<td class="num" class:red={o.age_hours > 48}>{o.age_hours < 48 ? t(`${n(o.age_hours)} 小时`, `${n(o.age_hours)} h`) : t(`${n(o.age_hours / 24, 1)} 天`, `${n(o.age_hours / 24, 1)} d`)}</td>
 						</tr>
 					{/each}
