@@ -31,6 +31,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.tools.restock.models import Decision, ProductRow
 
 _BUNDLE = re.compile(r"-(\d+)-?COLOR_MIX", re.IGNORECASE)
@@ -183,7 +184,7 @@ def collapse(decisions: Sequence[Decision], fams: dict[str, Family]) -> list[Dec
         if family is None:
             n = bundle_size(d.sku)
             if n > 1:
-                d = d.model_copy(update={"reason": f"{d.reason} [组合装 ×{n}，数量按单件]"})
+                d = d.model_copy(update={"reason": d.reason + tr(f" [组合装 ×{n}，数量按单件]", f" [bundle ×{n}, quantity in singles]")})
             out.append(d)
             continue
         key = (family.wholesale_product_id, d.action, d.to_warehouse or "")
@@ -205,7 +206,8 @@ def collapse(decisions: Sequence[Decision], fams: dict[str, Family]) -> list[Dec
                 d.model_copy(
                     update={
                         "sku": family.label(flavour.sku),
-                        "reason": f"{d.reason} [口味款：{family.k} 口味共用 {family.base}，按 {flavour.sku} 计]",
+                        "reason": d.reason + tr(f" [口味款：{family.k} 口味共用 {family.base}，按 {flavour.sku} 计]",
+                                                f" [flavours: {family.k} flavours share {family.base}, counted as {flavour.sku}]"),
                     }
                 )
             )

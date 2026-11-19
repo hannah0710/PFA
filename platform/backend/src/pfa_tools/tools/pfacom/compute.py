@@ -64,6 +64,8 @@ STAGES = {
     "pick": (("分配拣货", "开始分配 → 拣货完成"), ("Pick", "Allocation starts → picked")),
     "ship": (("拣货到出库", "拣货完成 → 出库"), ("Ship", "Picked → shipped out")),
 }
+#: How far below the amount payments may fall and still count as paid.
+PAID_TOLERANCE = 0.01
 NOT_RELEASED = ("未下发仓库", "Not released")
 
 
@@ -82,8 +84,10 @@ class Fact:
     canceled_by: str = ""
     canceled_at: Optional[datetime] = None
     paid: bool = False
-    paid_at: Optional[datetime] = None
+    paid_at: Optional[datetime] = None  # when the payments first covered the amount
     pay_method: str = ""
+    collected: float = 0  # net of refunds
+    partial: bool = False  # some paid, not all
     refunded: float = 0
     audited_at: Optional[datetime] = None
     ready_at: Optional[datetime] = None
@@ -147,18 +151,33 @@ def fact(o: Order, staff: set[str], tz: ZoneInfo, settings: Settings) -> Fact:
 
     collected = [p for p in o.payments if not p.refund and p.ok]
     f.refunded = sum(p.amount for p in o.payments if p.refund and p.ok)
-    if collected:
-        f.paid = True
-        first = collected[0]
-        f.paid_at = first.at
-        f.pay_method = first.method
-    elif o.invoice_status == "Paid Up" or (o.amount > 0 and o.paid_amount >= o.amount):
-        f.paid = True
+    f.collected = round(sum(p.amount for p in collected) - f.refunded, 2)
+    f.pay_method = " + ".join(dict.fromkeys(p.method for p in collected if p.method))
+    # A payment can cover part of the order (a store-credit Fund Balance, say).
+    # Paid Up can also be a few cents short of the amount.
+    f.paid = (o.invoice_status == "Paid Up" or (o.amount > 0 and f.collected >= o.amount - PAID_TOLERANCE)
+              or (o.amount > 0 and o.paid_amount >= o.amount - PAID_TOLERANCE))
+    f.partial = not f.paid and f.collected > 0
+    timed = [p for p in collected if p.at]
+    if f.paid and timed:
+        running = 0.0
+        for p in timed:
+            running += p.amount
+            if running >= o.amount - PAID_TOLERANCE:
+                f.paid_at = p.at
+                break
+        else:
+            f.paid_at = timed[-1].at  # Paid Up while the records fall short
 
     audit = o.first("Audit the order")
     f.audited_at = audit.at if audit else None
     if o.term == "Prepaid":
-        ready = f.paid_at or (f.audited_at if f.paid else None) or (created if f.paid else None)
+        if f.paid:
+            ready = f.paid_at or f.audited_at or created
+        elif o.status == ep.ORDER_COMPLETED and timed:
+            ready = timed[-1].at  # shipped short of full payment
+        else:
+            ready = None
     else:
         ready = f.audited_at or created
     f.ready_at = max(ready, created) if ready else None
@@ -416,7 +435,8 @@ def _order_row(f: Fact, now: datetime, tz: ZoneInfo) -> dict:
         "cancel_reason": f.cancel_reason, "canceled_by": f.canceled_by,
         "term": o.term, "transport": o.transport, "warehouse": o.warehouse,
         "amount": o.amount, "margin": _pct(o.gross_profit, o.amount), "freight": o.freight, "pieces": o.pieces,
-        "paid": f.paid, "pay_method": f.pay_method, "refunded": f.refunded,
+        "paid": f.paid, "partial": f.partial, "collected": f.collected, "pay_method": f.pay_method,
+        "refunded": f.refunded,
         "created_at": local(o.created_at), "paid_at": local(f.paid_at), "ready_at": local(f.ready_at),
         "completed_at": local(f.completed_at), "canceled_at": local(f.canceled_at),
         "released_at": local(f.released_at), "picked_at": local(f.picked_at), "shipped_at": local(f.shipped_at),

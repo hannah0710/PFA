@@ -73,7 +73,7 @@
 						{#if o.cancel_reason}<div class="text-muted small">{r.cancel_reasons[o.cancel_reason]}</div>{:else if o.outcome === 'open'}<div class="text-muted small">{o.status}</div>{/if}
 					</td>
 					<td class="num">{money(o.amount)}</td>
-					<td class="nowrap small">{#if o.paid}{o.pay_method || t('已付', 'Paid')}<div class="text-muted">{when(o.paid_at)}</div>{:else}<span class="text-muted">{o.term === 'Prepaid' ? t('未付', 'Unpaid') : o.term}</span>{/if}</td>
+					<td class="nowrap small">{#if o.paid}{o.pay_method || t('已付', 'Paid')}<div class="text-muted">{when(o.paid_at)}</div>{:else if o.partial}<span class="red">{t('部分付款', 'Part paid')}</span><div class="text-muted">{money(o.collected)} / {money(o.amount)}</div>{:else}<span class="text-muted">{o.term === 'Prepaid' ? t('未付', 'Unpaid') : o.term}</span>{/if}</td>
 					<td class="nowrap small">{md(o.ship_date)}</td>
 					<td class="nowrap small">{when(o.completed_at ?? o.canceled_at)}</td>
 					<td class="num">{o.lead_days === null ? '—' : t(`${n(o.lead_days, 1)} 天`, `${n(o.lead_days, 1)} d`)}</td>

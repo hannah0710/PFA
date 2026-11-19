@@ -1,10 +1,13 @@
 """Pull PFA.com's sales orders from biz.pfa.com.
 
-The payment records only answer under PFA.com's own company, so the pull
-switches the login there first and back to where it was at the end. The
-switch invalidates the token it started with (the new one replaces it in
-the token store) and also changes the company the person sees in their own
-Chrome until it's switched back — which `fetch` always does, even on failure.
+The orders and the WMS are read under the login's own company. The payment
+records only answer under PFA.com's, so the pull switches there last and
+back afterwards. The switch invalidates the token it started with (the new
+one replaces it in the token store) and also changes the company the person
+sees in their own Chrome. Since 2026-11-10 a login on PFA.com has no
+companies listed and every switch out is refused; a new sign-in starts back
+on the person's own company. `raw["ended_on_pfacom"]` says the pull was left
+there, and the token is then dropped so the next pull signs in again.
 
 1. OrderPaged, corpId PFA.com, every status, created since `HISTORY_FROM`:
    one row per order (a few pages). Older orders are pulled too, so a
@@ -13,15 +16,15 @@ Chrome until it's switched back — which `fetch` always does, even on failure.
    created it, audits, cancels (operator "Auto Created" = the system), and
    completion. An order that was closed (completed / cancelled) at the last
    pull and still is reuses that pull's log.
-3. InvoiceReceiveCollectionPagedForSales: every payment and refund under
-   PFA.com, matched to orders by number. Manual entries (check, wire) carry a
-   date only, Stripe the real time.
-4. wms.pfa.com, back under the login's own company: the outbound orders of
+3. wms.pfa.com: the outbound orders of
    the warehouses PFA.com orders ship from (MY SALES' Ethel / Heller, MY
    TRADING's Vernon), matched by the fulfilling company's order number
    ("@93482"): status and when the warehouse got it. For shipped ones, the
    details give the lines' allocate / pick / ship times — at most
    `WMS_DETAILS_PER_PULL` new ones a pull, the rest kept from earlier pulls.
+4. InvoiceReceiveCollectionPagedForSales: every payment and refund under
+   PFA.com, matched to orders by number. Manual entries (check, wire) carry a
+   date only, Stripe the real time.
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -94,7 +97,15 @@ W_NO_WMS = (
     "仓库出库记录没有读到（{}）：发货用时按门户完成时间，没有分段。",
     "Warehouse outbound orders weren't read ({}): ship time uses the portal's completion time, without stages.",
 )
-WARNINGS = [W_NO_SWITCH, W_NOT_BACK, W_NO_PAYMENTS, W_WAREHOUSE, W_WMS_DETAILS, W_NO_WMS]
+W_STUCK = (
+    "没能切回 {}（{}）：账号现在停在 PFA.com，请退出 biz.pfa.com 再重新登录。下次拉取也会重新登录。",
+    "Couldn't switch back to {} ({}): the account is now on PFA.com. Sign out of biz.pfa.com and sign in again. The next pull signs in again too.",
+)
+W_WMS_KEPT = (
+    "仓库 {} 的出库记录没有读到（{}）：沿用上次读到的数据，仓库进度可能不是最新。",
+    "Outbound orders for {} weren't read ({}): using the last ones read, so warehouse progress may be out of date.",
+)
+WARNINGS = [W_NO_SWITCH, W_NOT_BACK, W_NO_PAYMENTS, W_WAREHOUSE, W_WMS_DETAILS, W_NO_WMS, W_WMS_KEPT, W_STUCK]
 
 
 def _noop(stage: str, done: int = 0, total: int = 0) -> None:
@@ -141,34 +152,40 @@ def fetch(
         back_to = _corp_key(home, raw["login_corp"])
         on_pfacom = (raw["login_corp"] or "").lower() == "pfa.com"
         can_switch = any((c.get("key") or "") == CORP_PFACOM for c in home.get("corps") or [])
-        if on_pfacom or not back_to or not can_switch:
-            if not on_pfacom:
-                # Without a way back, switching would strand the person's own session on PFA.com.
-                raw["warnings"].append(W_NO_SWITCH[0])
-            _pull(client, raw, previous, progress, payments=on_pfacom)
-            raw["requests"] = client.requests
-            _wms(token, concurrency, raw, previous, progress)
-            return raw, token
-        progress(tr("切换到 PFA.com", "Switching to PFA.com"), 0, 0)
-        pfa_token = _switch(client, CORP_PFACOM)
+        _pull(client, raw, previous, progress)
         raw["requests"] = client.requests
+    _wms(token, concurrency, raw, previous, progress)
 
-    final = pfa_token
-    with PfaClient(pfa_token, concurrency=concurrency) as client:
+    if on_pfacom:
+        raw["ended_on_pfacom"] = True
+        with PfaClient(token, concurrency=concurrency) as client:
+            _payments(client, raw, progress)
+            raw["requests"] += client.requests
+        return raw, token
+    if not back_to or not can_switch:
+        # Without a way back, switching would strand the person's own session on PFA.com.
+        raw["warnings"].append(W_NO_SWITCH[0])
+        return raw, token
+
+    progress(tr("切换到 PFA.com", "Switching to PFA.com"), 0, 0)
+    with PfaClient(token, concurrency=concurrency) as client:
+        final = _switch(client, CORP_PFACOM)
+        raw["requests"] += client.requests
+    with PfaClient(final, concurrency=concurrency) as client:
         try:
-            _pull(client, raw, previous, progress, payments=True)
+            _payments(client, raw, progress)
         finally:
             progress(tr(f"切回 {raw['login_corp']}", f"Switching back to {raw['login_corp']}"), 0, 0)
             try:
                 final = _switch(client, back_to)
             except (PfaApiError, RuntimeError) as exc:
-                raw["warnings"].append(W_NOT_BACK[0].format(raw['login_corp'], exc))
+                raw["warnings"].append(W_STUCK[0].format(raw["login_corp"], exc))
+                raw["ended_on_pfacom"] = True
             raw["requests"] += client.requests
-    _wms(final, concurrency, raw, previous, progress)
     return raw, final
 
 
-def _pull(client: PfaClient, raw: dict, previous: Optional[dict], progress: Progress, payments: bool) -> None:
+def _pull(client: PfaClient, raw: dict, previous: Optional[dict], progress: Progress) -> None:
     progress(tr("订单列表", "Order list"), 0, 0)
     base = client.default_filter(ep.ORDER_MANAGE)
     filter_ = {**base, "corpId": CORP_PFACOM, "statuses": [], "beginDate": HISTORY_FROM, "endDate": None}
@@ -189,8 +206,8 @@ def _pull(client: PfaClient, raw: dict, previous: Optional[dict], progress: Prog
     )
     raw["logs"].update(zip(todo, logs))
 
-    if not payments:
-        return
+
+def _payments(client: PfaClient, raw: dict, progress: Progress) -> None:
     progress(tr("付款记录", "Payments"), 0, 0)
     try:
         f = {**client.default_filter(ep.INVOICE_COLLECTION_QUERY), "corpId": CORP_PFACOM}
@@ -203,7 +220,8 @@ def _pull(client: PfaClient, raw: dict, previous: Optional[dict], progress: Prog
 
 
 def _wms(token: str, concurrency: int, raw: dict, previous: Optional[dict], progress: Progress) -> None:
-    """raw["wms"]: the outbound orders of PFA.com's orders, with their lines' times."""
+    """raw["wms"]: the outbound orders of PFA.com's orders, with their lines'
+    times. A warehouse that can't be read keeps the last rows read for it."""
     recent = [r for r in raw["orders"] if r.get("externalNumber") and (r.get("createTime") or "") >= WMS_FROM[:10]]
     if not recent:
         return
@@ -213,17 +231,28 @@ def _wms(token: str, concurrency: int, raw: dict, previous: Optional[dict], prog
     unknown = sorted(n for n in names if n and n not in WMS_WAREHOUSES)
     if unknown:
         raw["warnings"].append(W_WAREHOUSE[0].format('、'.join(unknown)))
-    old = {r["id"]: r for r in (previous or {}).get("wms") or []}
+    old_rows = (previous or {}).get("wms") or []
+    old = {r["id"]: r for r in old_rows}
+    known = sorted(names & WMS_WAREHOUSES.keys())
+    rows: list[dict] = []
+    failed: dict[str, Any] = {}
     progress(tr("仓库出库记录", "Warehouse outbound orders"), 0, 0)
     try:
         with PfaClient(token, concurrency=min(concurrency, WMS_CONCURRENCY), service=ep.WMS_SERVICE) as client:
             base = client.default_filter(ep.WMS_SO_MANAGE)
-            rows = []
-            for name in sorted(names & WMS_WAREHOUSES.keys()):
+            for name in known:
                 warehouse_id, corp_id = WMS_WAREHOUSES[name]
                 f = {**base, "corpId": corp_id, "warehouseId": warehouse_id, "externalNumber": "@",
                      "beginCreateTime": since, "endCreateTime": None}
-                rows += [r for r in client.paged(ep.WMS_SO_PAGED, f, sort="createTime", order="desc")
+                try:
+                    found = client.paged(ep.WMS_SO_PAGED, f, sort="createTime", order="desc")
+                except (PfaApiError, RuntimeError, httpx.HTTPError) as exc:
+                    failed[name] = exc
+                    continue
+                if not found:
+                    # It has recent orders, so an empty list means the login can't see it.
+                    failed[name] = "no rows returned"
+                rows += [r for r in found
                          if r.get("externalNumber") in wanted and r.get("status") != ep.WMS_SO_CANCELED]
             # Only a shipped order's lines are final; newest first, so the
             # latest weeks get their stages first.
@@ -251,11 +280,17 @@ def _wms(token: str, concurrency: int, raw: dict, previous: Optional[dict], prog
             raw["requests"] += client.requests
     except (PfaApiError, RuntimeError, httpx.HTTPError) as exc:
         # The orders are already in hand: a WMS failure only loses the stages.
-        raw["warnings"].append(W_NO_WMS[0].format(exc))
-        return
+        rows, failed = [], {name: exc for name in known}
+    if failed:
+        kept = [r for r in old_rows if r.get("warehouseName") in failed and r.get("externalNumber") in wanted]
+        reason = next(iter(failed.values()))
+        rows += kept
+        raw["warnings"].append(
+            W_WMS_KEPT[0].format("、".join(sorted(failed)), reason) if kept else W_NO_WMS[0].format(reason)
+        )
     keep = ("id", "number", "warehouseName", "externalNumber", "status", "statusName", "createTime", "lines")
     raw["wms"] = [{k: r.get(k) for k in keep} for r in rows]
-    raw["wms_read"] = True
+    raw["wms_read"] = len(failed) < len(known) or not known
 
 
 # --- raw → Snapshot ---------------------------------------------------------------

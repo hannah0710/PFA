@@ -82,6 +82,8 @@ export interface OrderRow {
 	freight: number;
 	pieces: number;
 	paid: boolean;
+	partial: boolean;
+	collected: number;
 	pay_method: string;
 	refunded: number;
 	/** local times in the settings' time zone, minutes */

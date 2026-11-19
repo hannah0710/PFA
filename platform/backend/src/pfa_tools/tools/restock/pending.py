@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.integrations.pfa.endpoints import BIZ_HOST
 from pfa_tools.integrations.pfa.ids import CORP_MT
 from pfa_tools.tools.restock.models import Decision
@@ -112,7 +113,7 @@ def fetch(client, raw_dir: Path, log: Callable[[str], None] = lambda m: None, co
     """
     from pfa_tools.integrations.pfa.ids import CORP_MS
 
-    log("拉取待审核的线上订单（online-manage，Wait Auditing）…")
+    log(tr("拉取待审核的线上订单（online-manage，Wait Auditing）…", "Pulling Wait Auditing online orders (online-manage)…"))
     model = client._unwrap(client._get(ORDER_MANAGE_FOR_ONLINE)) or {}
     base = dict(model.get("filter") or {})
     status = _wait_audit_status(model)
@@ -136,7 +137,7 @@ def fetch(client, raw_dir: Path, log: Callable[[str], None] = lambda m: None, co
         details = client._unwrap(client._request("GET", ORDER_DETAILS, params={"id": row["id"]})) or {}
         row["subs"] = ((details.get("order") or {}).get("subs")) or []
         if i % 10 == 0:
-            log(f"待审核订单明细 {i}/{len(rows)}")
+            log(tr(f"待审核订单明细 {i}/{len(rows)}", f"Wait Auditing order details {i}/{len(rows)}"))
     raw = {
         "pulled_at": datetime.now().astimezone().isoformat(),
         "corp_id": corp_id,
@@ -149,7 +150,7 @@ def fetch(client, raw_dir: Path, log: Callable[[str], None] = lambda m: None, co
     }
     raw_dir.mkdir(parents=True, exist_ok=True)
     (raw_dir / FILE).write_text(json.dumps(raw, ensure_ascii=False, indent=1), encoding="utf-8")
-    log(f"待审核线上订单 {len(rows)} 张")
+    log(tr(f"待审核线上订单 {len(rows)} 张", f"{len(rows)} Wait Auditing online orders"))
     return raw
 
 
@@ -227,7 +228,7 @@ def apply(
 
     for line in lines:
         if line.action is None:
-            line.why = f"订单类型「{line.trade}」不对应补货操作"
+            line.why = tr(f"订单类型「{line.trade}」不对应补货操作", f"Order type \"{line.trade}\" matches no restock operation")
             continue
         candidates = [
             d for d in decisions
@@ -247,9 +248,10 @@ def apply(
             left -= take
             line.deducted += take
             line.matched.append(d.sku)
-            took.setdefault(id(d), []).append(f"#{line.order} {take:,.0f} 件")
+            took.setdefault(id(d), []).append(f"#{line.order} {take:,.0f} " + tr("件", "pcs"))
         if not line.deducted:
-            line.why = "今天没有对应的建议（可能已审核、或今天不再需要）"
+            line.why = tr("今天没有对应的建议（可能已审核、或今天不再需要）",
+                          "No matching suggestion today (maybe already audited, or no longer needed today)")
 
     out: list[Decision] = []
     applied = Applied(decisions=out, lines=lines)
@@ -268,10 +270,12 @@ def apply(
             qty, cases_out = cases * case, cases
         else:
             qty, cases_out = left, d.quantity_cases
-        note = "已扣除待审核订单 " + "、".join(took[id(d)]) + f"（原 {d.quantity:,.0f} 件）"
+        orders = tr("、", ", ").join(took[id(d)])
+        note = tr(f"已扣除待审核订单 {orders}（原 {d.quantity:,.0f} 件）",
+                  f"Wait Auditing orders deducted: {orders} (was {d.quantity:,.0f} pcs)")
         out.append(d.model_copy(update={
             "quantity": qty, "quantity_cases": cases_out,
-            "note": "；".join(x for x in (d.note, note) if x),
+            "note": tr("；", "; ").join(x for x in (d.note, note) if x),
         }))
         applied.reduced += 1
     applied.pulled_at = raw.get("pulled_at")

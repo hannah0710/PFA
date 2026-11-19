@@ -3,6 +3,7 @@
 
 import type { Job } from '$lib/api/fulfillment';
 import { restockApi, type Meta } from '$lib/api/restock';
+import { locale, onLang, t } from '$lib/i18n.svelte';
 
 export const rs = $state({
 	meta: null as Meta | null,
@@ -11,6 +12,17 @@ export const rs = $state({
 	error: '',
 	ready: false,
 	version: 0 // bumped when data changes, so pages reload
+});
+
+// Tab names, notes, reasons and settings help come worded by the backend.
+onLang(async () => {
+	if (!rs.ready) return;
+	try {
+		rs.meta = await restockApi.meta();
+	} catch {
+		// the page keeps the old words until the next load
+	}
+	changed();
 });
 
 export async function init(): Promise<void> {
@@ -83,6 +95,17 @@ function watch(job: Job, keepDay = false): void {
 		}
 	};
 	setTimeout(tick, 1000);
+}
+
+/** A decision's source: a stable value ('系统' / '外部' / '外部修改'), shown in the page's language. */
+export function sourceName(source: string): string {
+	const en: Record<string, string> = { 系统: 'System', 外部: 'External', 外部修改: 'External (edited)' };
+	return t(source, en[source] ?? source);
+}
+
+/** "11/06 09:35" in the page's language. */
+export function shortStamp(iso: string | null | undefined): string {
+	return new Date(iso ?? '').toLocaleString(locale(), { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
 export function fmt(value: number | null | undefined): string {

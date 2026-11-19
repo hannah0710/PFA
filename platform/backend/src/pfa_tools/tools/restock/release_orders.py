@@ -34,6 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.integrations.pfa.endpoints import BIZ_HOST
 from pfa_tools.integrations.pfa.ids import CORP_MS, CORP_MT
 from pfa_tools.tools.restock.models import Decision
@@ -109,7 +110,7 @@ def fetch(
             for r in rows:
                 orders.setdefault(r["id"], r)
             if i % 20 == 0 or i == len(codes):
-                log(f"查找释放对应的锁货单 {i}/{len(codes)}")
+                log(tr(f"查找释放对应的锁货单 {i}/{len(codes)}", f"Finding lock stock orders for releases {i}/{len(codes)}"))
 
     ids = list(orders)
     lines: dict[str, list[dict]] = {}
@@ -117,7 +118,7 @@ def fetch(
         for i, (oid, rows) in enumerate(zip(ids, pool.map(lambda x: _lines(client, orders[x]), ids)), start=1):
             lines[oid] = rows
             if i % 20 == 0 or i == len(ids):
-                log(f"锁货单明细 {i}/{len(ids)}")
+                log(tr(f"锁货单明细 {i}/{len(ids)}", f"Lock stock order details {i}/{len(ids)}"))
 
     raw = {
         "pulled_at": datetime.now().astimezone().isoformat(),
@@ -127,7 +128,7 @@ def fetch(
     }
     raw_dir.mkdir(parents=True, exist_ok=True)
     (raw_dir / FILE).write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
-    log(f"锁货单 {len(orders)} 张（{len(codes)} 个货号）")
+    log(tr(f"锁货单 {len(orders)} 张（{len(codes)} 个货号）", f"{len(orders)} lock stock orders ({len(codes)} codes)"))
     return raw
 
 
@@ -195,7 +196,8 @@ def allocate(
             continue
         wpid = wholesale_of.get(d.product_id, "")
         if d.source_pool == "locked-transfer":
-            plans[id(d)] = Plan(short=float(d.quantity), why="这部分是调拨锁定，不在锁货单里")
+            plans[id(d)] = Plan(short=float(d.quantity), why=tr("这部分是调拨锁定，不在锁货单里",
+                                                                  "This part is a transfer lock, not on a lock stock order"))
             continue
         want_expected = _POOL_EXPECTED.get(d.source_pool or "")
         candidates = []
@@ -243,15 +245,19 @@ def allocate(
 
 def describe(plan: Plan) -> str:
     """'释放订单：#59001（09-01）240 件；#59050（09-12）120 件'."""
+    head = tr("释放订单：", "Release orders: ")
     if not plan.searched:
-        return "释放订单：这个货号还没查锁货单（点「查找释放订单」）"
+        return head + tr("这个货号还没查锁货单（点「查找释放订单」）",
+                         "this code's lock stock orders aren't looked up yet (click \"Find release orders\")")
     if plan.why:
-        return f"释放订单：{plan.why}"
+        return head + plan.why
     parts = [
-        f"#{s.order}（{s.order_time[5:]}{'，期货' if s.expected else ''}）{s.take:,.0f} 件"
+        tr(f"#{s.order}（{s.order_time[5:]}{'，期货' if s.expected else ''}）{s.take:,.0f} 件",
+           f"#{s.order} ({s.order_time[5:]}{', expected' if s.expected else ''}) {s.take:,.0f} pcs")
         for s in plan.sources
     ]
-    text = "释放订单：" + ("；".join(parts) if parts else "没有找到还有可释放锁定的锁货单")
+    text = head + (tr("；", "; ").join(parts) if parts else tr("没有找到还有可释放锁定的锁货单",
+                                                              "no lock stock order with releasable locks found"))
     if plan.sources and plan.short > 0:
-        text += f"；还差 {plan.short:,.0f} 件没有对应的锁货单"
+        text += tr(f"；还差 {plan.short:,.0f} 件没有对应的锁货单", f"; {plan.short:,.0f} pcs have no lock stock order")
     return text

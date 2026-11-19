@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.tools.restock import clearance, config, history, orders, pending, same_product, units, velocity
 from pfa_tools.tools.restock.models import Decision, ProductRow
 from pfa_tools.tools.restock.products import attach as attach_master
@@ -188,7 +189,7 @@ def fetch(
         )
     raw_dir.mkdir(parents=True, exist_ok=True)
     with RestockClient(token) as client:
-        log("拉取销售补货分析主表…")
+        log(tr("拉取销售补货分析主表…", "Pulling the sales restock analysis table…"))
         filter_ = client.base_filter()
         (raw_dir / "model.json").write_text(
             json.dumps(client.fetch_model(), indent=2, ensure_ascii=False), encoding="utf-8"
@@ -226,9 +227,9 @@ def fetch_pending(client, raw_dir: Path, log: Log = _quiet) -> Optional[dict]:
     except PfaApiError as exc:
         if exc.is_auth_error:
             raise
-        log(f"待审核线上订单没取到：{exc}")
+        log(tr(f"待审核线上订单没取到：{exc}", f"Wait Auditing online orders weren't read: {exc}"))
     except Exception as exc:  # degrade: the rest of the pull is still good
-        log(f"待审核线上订单没取到：{exc}")
+        log(tr(f"待审核线上订单没取到：{exc}", f"Wait Auditing online orders weren't read: {exc}"))
     return None
 
 
@@ -247,7 +248,7 @@ def _fetch_arrivals(client, rows, top, raw_dir: Path, ruleset: Ruleset, log: Log
     )
     raw: dict[str, list[dict]] = {}
     if candidates:
-        log(f"查询 {len(candidates)} 个商品 × 仓的期货到货日期…")
+        log(tr(f"查询 {len(candidates)} 个商品 × 仓的期货到货日期…", f"Looking up expected arrival dates for {len(candidates)} product × warehouse pairs…"))
     by_id = {p.product_id: p for p in products}
     for product_id, warehouse in sorted(candidates):
         product = by_id[product_id]
@@ -257,7 +258,7 @@ def _fetch_arrivals(client, rows, top, raw_dir: Path, ruleset: Ruleset, log: Log
             )
         except (PfaApiError, httpx.HTTPError) as exc:
             # Without a date the rule falls back to on-hand, and says so.
-            log(f"到货查询失败：{product.sku} @ {warehouse}（{exc}）")
+            log(tr(f"到货查询失败：{product.sku} @ {warehouse}（{exc}）", f"Arrival lookup failed: {product.sku} @ {warehouse} ({exc})"))
     (raw_dir / "arrivals.json").write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
     return raw
 
@@ -267,11 +268,11 @@ def _fetch_products(client, raw_dir: Path, log: Log) -> Optional[list[dict]]:
     from pfa_tools.tools.restock.client import PfaApiError
     import httpx
 
-    log("拉取商品主数据（产地）…")
+    log(tr("拉取商品主数据（产地）…", "Pulling the product master (origins)…"))
     try:
         master = slim_products(client.fetch_products())
     except (PfaApiError, httpx.HTTPError) as exc:
-        log(f"商品主数据拉取失败（{exc}），本次不做异地调拨")
+        log(tr(f"商品主数据拉取失败（{exc}），本次不做异地调拨", f"Product master pull failed ({exc}); no cross-region transfers this time"))
         return None
     (raw_dir / "products.json").write_text(json.dumps(master, indent=2, ensure_ascii=False), encoding="utf-8")
     return master
@@ -296,12 +297,12 @@ def _fetch_orders(client, rows, top, master, raw_dir: Path, ruleset: Ruleset, lo
     raw: dict = {"as_of": date.today().isoformat(), "dc_temu_customer_id": None,
                  "orders": {}, "details": {}, "products": {}}
     if targets:
-        log(f"查询 {len({p for p, _ in targets})} 个商品的未确认订单…")
+        log(tr(f"查询 {len({p for p, _ in targets})} 个商品的未确认订单…", f"Looking up unconfirmed orders for {len({p for p, _ in targets})} products…"))
         try:
             customer = client.find_customer(config.DC_TEMU_CUSTOMER_CODE)
             raw["dc_temu_customer_id"] = customer.get("id") if customer else None
             if customer is None:
-                log(f"没找到 DC Temu（code {config.DC_TEMU_CUSTOMER_CODE}），改为按客户名剔除")
+                log(tr(f"没找到 DC Temu（code {config.DC_TEMU_CUSTOMER_CODE}），改为按客户名剔除", f"DC Temu (code {config.DC_TEMU_CUSTOMER_CODE}) not found; dropping by customer name instead"))
             first = by_id[next(iter(targets))[0]]
             warehouses = [
                 w for w in client.order_warehouses(first.wholesale_product_id)
@@ -333,7 +334,7 @@ def _fetch_orders(client, rows, top, master, raw_dir: Path, ruleset: Ruleset, lo
             for order_id in sorted(pending):
                 raw["details"][order_id] = client.fetch_order_details(order_id)
         except (PfaApiError, httpx.HTTPError) as exc:
-            log(f"未确认订单查询失败（{exc}），本次跳过释放 2a")
+            log(tr(f"未确认订单查询失败（{exc}），本次跳过释放 2a", f"Unconfirmed order lookup failed ({exc}); skipping release 2a this time"))
             return None
     (raw_dir / "orders.json").write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
     return raw
@@ -450,9 +451,9 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
         by_id, by_number = attach_master(products, parse_products(raw.master))
         unmatched = len(products) - by_id - by_number
         if unmatched:
-            notes.append(f"{unmatched} 个商品在商品主数据里找不到，没有产地，不做异地调拨")
+            notes.append(tr(f"{unmatched} 个商品在商品主数据里找不到，没有产地，不做异地调拨", f"{unmatched} products aren't in the product master, so no origin and no cross-region transfer"))
     else:
-        notes.append("没有商品主数据（raw/products.json），本次不做异地调拨")
+        notes.append(tr("没有商品主数据（raw/products.json），本次不做异地调拨", "No product master (raw/products.json); no cross-region transfers this time"))
 
     # 货号 for every retail SKU, before same-product rows are merged.
     codes = {p.sku: item_code(p.sku, p.wholesale_number) for p in products}
@@ -477,7 +478,7 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
     uncommitted: Optional[dict[str, float]] = None
     verdicts: Counter = Counter()
     if raw.orders is None:
-        notes.append("没有未确认订单数据（raw/orders.json），本次跳过释放 2a")
+        notes.append(tr("没有未确认订单数据（raw/orders.json），本次跳过释放 2a", "No unconfirmed order data (raw/orders.json); skipping release 2a this time"))
     else:
         counted, verdicts = orders.assess(raw.orders, max_overdue_days=settings.order_max_overdue_days)
         uncommitted = same_product.merge_region_totals(counted, members_of)
@@ -516,7 +517,7 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
     # Item + region set to clearance in the portal: no suggestions there.
     decisions, cleared_dropped = cleared.drop(decisions)
     if cleared_dropped:
-        notes.append(f"{cleared_dropped} 条建议的货号在该仓已设清仓，已去掉")
+        notes.append(tr(f"{cleared_dropped} 条建议的货号在该仓已设清仓，已去掉", f"{cleared_dropped} suggestions dropped: their code is set for clearance at that warehouse"))
     priorities = cleared.keep(priorities)
     listing = cleared.keep(listing)
     # Suggestions already submitted as online orders still waiting approval.
@@ -524,10 +525,11 @@ def compute(raw: RawData, settings: Optional[Settings] = None, top: Optional[int
     applied = pending.apply(decisions, raw.pending, wholesale_of)
     decisions = applied.decisions
     if raw.pending is None:
-        notes.append("没有待审核线上订单数据（raw/pending.json），本次没有扣除已下单的建议")
+        notes.append(tr("没有待审核线上订单数据（raw/pending.json），本次没有扣除已下单的建议", "No Wait Auditing order data (raw/pending.json); suggestions already ordered were not deducted"))
     elif applied.reduced or applied.dropped:
         notes.append(
-            f"已扣除 {applied.orders} 张待审核线上订单：{applied.dropped} 条建议整条去掉，{applied.reduced} 条减少数量"
+            tr(f"已扣除 {applied.orders} 张待审核线上订单：{applied.dropped} 条建议整条去掉，{applied.reduced} 条减少数量",
+               f"{applied.orders} Wait Auditing online orders deducted: {applied.dropped} suggestions dropped, {applied.reduced} reduced")
         )
     ranks = {p.product_id: i for i, p in enumerate(ranked, start=1)}
     hints = units.dedupe_hints(
@@ -618,7 +620,7 @@ def merge_expected_locks(decisions: list[Decision]) -> list[Decision]:
         late_pcs = sum(d.quantity or 0 for d in late)
         reason = first.reason
         if late:
-            reason += f" — 其中晚到 {late_pcs:,.0f} 件（{late[0].arrival_date} 到）"
+            reason += tr(f" — 其中晚到 {late_pcs:,.0f} 件（{late[0].arrival_date} 到）", f" — {late_pcs:,.0f} pcs of it late (lands {late[0].arrival_date})")
         tiers = [d.priority for d in rows if d.priority]
         out.append(
             first.model_copy(

@@ -67,12 +67,25 @@ frontend/src/
 
 Tools depend on `core` and `integrations` only, never on each other.
 
+**Language (中文 / EN):** the toggle in the top navigation picks the page
+language, remembered per browser. Page text is written in place as a pair,
+`t('补货建议', 'Restock')` (`frontend/src/lib/i18n.svelte.ts`). Every API call
+carries the language (`X-Lang`, or `?lang=` on download links), and whatever
+the backend words — labels, notes, warnings, settings help, job progress, Excel
+exports — picks its text with `tr(zh, en)` (`core/i18n.py`). Settings fields
+keep their English beside the Chinese (`label_en` / `help_en`, read through
+`core.i18n.field`); warnings saved with a pull stay in Chinese and are shown in
+English by matching their templates (`core.i18n.saved`). Data from biz.pfa.com
+(product, customer, staff names, notes) is shown as is.
+
 **Adding a tool:**
 1. Create `tools/<name>/` with an `api.py` (an `APIRouter` at `/api/<name>`).
 2. Include the router in `api/main.py`.
 3. Add CLI commands under a `typer.Typer` in `cli.py` if the tool needs them.
 4. Add the pages under `frontend/src/routes/<name>/`.
 5. Add a link in `routes/+layout.svelte` and a card on the home page.
+6. Word everything in both languages: `t(zh, en)` in the pages, `tr(zh, en)`
+   in the backend; re-fetch on `onLang` in the tool's page state.
 
 ## 仓库订单履约建议 (`tools/fulfillment/`)
 
@@ -289,18 +302,22 @@ minute; later pulls reuse the logs of orders that were already closed.
    and completion.
 3. `InvoiceReceiveCollectionPagedForSales`: payments and refunds, matched to
    orders by number. This list only answers under the PFA.com company, so the
-   pull switches the login there (`/Home/ChangeLoginCorp`) and switches back
-   at the end. The switch retires the old token, and the new one is kept. It
-   also changes the company shown in the person's own Chrome while the pull
-   runs.
+   pull switches the login there (`/Home/ChangeLoginCorp`) as its last step
+   and switches back. The switch retires the old token, and the new one is
+   kept. It also changes the company shown in the person's own Chrome while
+   the pull runs. Orders and the WMS are read before this switch.
+   - Since 2026-11-10 a login on PFA.com lists no companies and every switch
+     out is refused. A new sign-in starts back on the person's own company,
+     so after a refused switch the token is dropped and the next pull signs
+     in again.
    - Stripe payments carry the US wall clock at UTC−7 labelled +08:00.
      Read that way, 11526 is paid 23 s after checkout.
    - Check and wire payments carry only a date (midnight Pacific).
    - Home/Index's company list leaves out the company the login is on, so
      the company to switch back to (MY SALES, MY TRADING) is looked up by
      name. If there is no way back, the pull doesn't switch at all.
-4. wms.pfa.com, after switching back, with the same token and the header
-   `service: WMS`: the wholesale outbound orders (`SOOrderPaged`) of the
+4. wms.pfa.com, read before the switch to PFA.com (it answers 1005 there),
+   with the same token and the header `service: WMS`: the wholesale outbound orders (`SOOrderPaged`) of the
    warehouses PFA.com orders ship from. These are MY SALES' Ethel and Heller,
    and MY TRADING's Vernon 2640, read by putting `corpId` in the filter.
    - The rows are matched by the fulfilling company's order number
@@ -313,8 +330,10 @@ minute; later pulls reuse the logs of orders that were already closed.
      requests in a couple of minutes, every pfa.com host refused this
      machine's connections for about four minutes. So the history fills in
      over a few pulls; until then those orders have no stages.
-   - A WMS failure only adds a warning. Ship time then falls back to the
-     portal's completion time.
+   - A warehouse that can't be read keeps the rows of the last pull that
+     read it, with a warning, so stages and details aren't lost. Its
+     warehouse progress may then be out of date. With nothing to keep, ship
+     time falls back to the portal's completion time.
 
 **Channel** (`compute.py`), one per order:
 - **销售报价单下单**: the order links a CQ sales quotation.

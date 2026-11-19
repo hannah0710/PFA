@@ -36,8 +36,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.tools.restock.models import Decision, ProductRow
 from pfa_tools.tools.restock.rules.cross_region import ACTION as CROSS_REGION
+from pfa_tools.tools.restock.rules.cross_region import lane_name
 from pfa_tools.tools.restock.rules.lock_cover import ACTION as LOCK_STOCK
 from pfa_tools.tools.restock.rules.release import ACTION as RELEASE_LOCK
 from pfa_tools.tools.restock.rules.retail_cover import ACTION as REPLENISH_RETAIL
@@ -49,6 +51,13 @@ RETURN_TO_WHOLESALE = "RETURN_TO_WHOLESALE"
 SOURCE_SYSTEM = "系统"
 SOURCE_BOSS = "外部"
 SOURCE_BOSS_EDIT = "外部修改"
+#: A decision's source is a stable value (compared, saved); this is its English.
+SOURCE_EN = {SOURCE_SYSTEM: "System", SOURCE_BOSS: "External", SOURCE_BOSS_EDIT: "External (edited)"}
+
+
+def source_name(source: str) -> str:
+    """A decision's source in the request's language."""
+    return tr(source, SOURCE_EN.get(source, source))
 
 #: Text → (warehouse as the report names it, its region).
 _WAREHOUSES = [
@@ -144,6 +153,23 @@ OPERATION_ZH = {
     KIND_RETURN: "电商仓退回批发仓",
 }
 
+OPERATION_EN = {
+    KIND_RELEASE: "Release lock",
+    KIND_LOCK_ON_HAND: "Lock on hand",
+    KIND_LOCK_EXPECTED: "Lock expected",
+    KIND_TRANSFER: "Locked → e-com",
+    KIND_CROSS: "Cross-region transfer",
+    KIND_RETURN: "E-com → wholesale",
+}
+#: "期货" / "现货" as written on a line, in English.
+POOL_NOTE_EN = {"期货": "expected", "现货": "on-hand"}
+
+
+def operation(kind: str) -> str:
+    """An operation's name in the request's language."""
+    return tr(OPERATION_ZH[kind], OPERATION_EN[kind])
+
+
 #: Kinds that undo each other at one warehouse — the system's is then dropped.
 _OPPOSITE = {
     KIND_RELEASE: _ADDS,
@@ -201,11 +227,12 @@ class BossLine:
 
     @property
     def operation_zh(self) -> str:
-        label = OPERATION_ZH[self.kind]
+        """The operation in the request's language (Chinese by default)."""
+        label = operation(self.kind)
         if self.action == CROSS_REGION:
-            return "美西调美东" if self.to_region == "NJ" else "美东调美西"
+            return lane_name("美西调美东" if self.to_region == "NJ" else "美东调美西")
         if self.action == RELEASE_LOCK and self.pool_note:
-            label += f"（{self.pool_note}）"
+            label += tr(f"（{self.pool_note}）", f" ({POOL_NOTE_EN.get(self.pool_note, self.pool_note)})")
         return label
 
 
@@ -244,7 +271,8 @@ def parse(text: str) -> Parsed:
         item = _ITEM.match(line)
         if item:
             if header is None:
-                why = "上面的标题行没识别出来" if header_failed else "前面没有「仓 + 操作」标题行"
+                why = (tr("上面的标题行没识别出来", "The heading line above wasn't understood") if header_failed
+                       else tr("前面没有「仓 + 操作」标题行", "No \"warehouse + operation\" heading line before it"))
                 out.errors.append((no, raw, why))
                 continue
             warehouse, region, action, pool, to_region = header
@@ -283,9 +311,13 @@ def parse(text: str) -> Parsed:
         elif wh or op:
             header = None
             header_failed = True
-            out.errors.append((no, raw, "没认出仓或操作（例：Ethel仓释放、洛杉矶锁定库存转电商仓、美西调美东）"))
+            out.errors.append((no, raw, tr(
+                "没认出仓或操作（例：Ethel仓释放、洛杉矶锁定库存转电商仓、美西调美东）",
+                "Warehouse or operation not recognised (e.g. Ethel仓释放, 洛杉矶锁定库存转电商仓, 美西调美东)",
+            )))
         else:
-            out.errors.append((no, raw, "既不是标题行，也不是「货号 数量PC」"))
+            out.errors.append((no, raw, tr("既不是标题行，也不是「货号 数量PC」",
+                                           "Neither a heading line nor \"code quantityPC\"")))
     return out
 
 
@@ -323,19 +355,20 @@ def match(code: str, products: Sequence[ProductRow]) -> tuple[list[ProductRow], 
         return exact, ""
     prefixed = [p for p in products if any(x.startswith(code + "-") for x in parts(p))]
     if len({p.wholesale_product_id or p.product_id for p in prefixed}) > 1:
-        names = "、".join(p.sku for p in prefixed[:5])
-        return [], f"匹配到多个货号（{names}），请写批发货号或完整货号"
+        names = tr("、", ", ").join(p.sku for p in prefixed[:5])
+        return [], tr(f"匹配到多个货号（{names}），请写批发货号或完整货号",
+                      f"Matches several codes ({names}); write the wholesale code or the full code")
     return prefixed, ""
 
 
 def _reason(line: BossLine, replaced: Sequence[Decision]) -> str:
     """"外部 adhoc 需求（紧急 ‼️）；外部需求统一 P0（系统 P2）"."""
-    reason = "外部 adhoc 需求" + ("（紧急 ‼️）" if line.urgent else "")
+    reason = tr("外部 adhoc 需求", "External ad-hoc request") + (tr("（紧急 ‼️）", " (urgent ‼️)") if line.urgent else "")
     if line.action == RELEASE_LOCK and line.pool_note:
-        reason += f"；释放{line.pool_note}锁定"
+        reason += tr(f"；释放{line.pool_note}锁定", f"; release {POOL_NOTE_EN.get(line.pool_note, line.pool_note)} locks")
     system_tiers = sorted({d.priority or "P2" for d in replaced} - {"P0"})
-    was = f"（系统 {'/'.join(system_tiers)}）" if system_tiers else ""
-    return f"{reason}；外部需求统一 P0{was}"
+    was = tr(f"（系统 {'/'.join(system_tiers)}）", f" (system {'/'.join(system_tiers)})") if system_tiers else ""
+    return reason + tr(f"；外部需求统一 P0{was}", f"; external requests are all P0{was}")
 
 
 def master_lookup(code: str, master: Optional[Sequence[dict]]) -> Optional[dict]:
@@ -354,7 +387,7 @@ def _boss_decision(
     matches, problem = match(line.base, products)
     lead = matches[0] if matches else None
     case = lead.case_pack if lead and lead.case_pack > 0 else None
-    notes = [f"外部备注：{line.remark}"] if line.remark else []
+    notes = [tr("外部备注：", "External note: ") + line.remark] if line.remark else []
     if problem:
         notes.append(problem)
     elif not matches:
@@ -364,11 +397,13 @@ def _boss_decision(
         rate = float((row or {}).get("saleCaseRate") or 0)
         if rate > 0:
             case = rate
-            notes.append(f"补货报表里没有这个商品，箱规按商品主数据（{rate:,.0f} 件/箱）")
+            notes.append(tr(f"补货报表里没有这个商品，箱规按商品主数据（{rate:,.0f} 件/箱）",
+                            f"Not on the restock report; case pack from the product master ({rate:,.0f} pcs/case)"))
         elif row is not None:
-            notes.append("补货报表里没有这个商品，商品主数据里也没有箱规")
+            notes.append(tr("补货报表里没有这个商品，商品主数据里也没有箱规",
+                            "Not on the restock report, and the product master has no case pack"))
         else:
-            notes.append("报表中无此商品")
+            notes.append(tr("报表中无此商品", "Not on the report"))
     quantity = line.quantity
     cases = line.quantity / case if case else None
     if cases is not None and abs(cases - round(cases)) > 1e-9:
@@ -376,18 +411,22 @@ def _boss_decision(
         whole = math.floor(cases + 1e-9)
         quantity = whole * case
         if whole:
-            notes.append(
-                f"非整箱：{line.quantity:,.0f} 件 ÷ 箱规 {case:,.0f} = {cases:,.2f} 箱，"
-                f"按 {whole} 箱 = {quantity:,.0f} 件"
-            )
+            notes.append(tr(
+                f"非整箱：{line.quantity:,.0f} 件 ÷ 箱规 {case:,.0f} = {cases:,.2f} 箱，按 {whole} 箱 = {quantity:,.0f} 件",
+                f"Not whole cases: {line.quantity:,.0f} pcs ÷ case pack {case:,.0f} = {cases:,.2f} cases; "
+                f"taking {whole} cases = {quantity:,.0f} pcs",
+            ))
         else:
-            notes.append(f"不足一箱：{line.quantity:,.0f} 件，箱规 {case:,.0f}，向下取整为 0")
+            notes.append(tr(f"不足一箱：{line.quantity:,.0f} 件，箱规 {case:,.0f}，向下取整为 0",
+                            f"Under a case: {line.quantity:,.0f} pcs, case pack {case:,.0f}; rounded down to 0"))
         cases = whole
     if conflicted:
-        notes.append("与系统建议相反：" + "、".join(sorted({OPERATION_ZH[_kind(d.action, _pool(d))] for d in conflicted})))
+        notes.append(tr("与系统建议相反：", "Opposite to the system's suggestion: ")
+                     + tr("、", ", ").join(sorted({operation(_kind(d.action, _pool(d))) for d in conflicted})))
     system_qty = sum(d.quantity or 0 for d in replaced) if replaced else None
     if replaced and system_qty != quantity:
-        notes.append(f"系统建议 {system_qty:,.0f} 件 → 外部需求 {quantity:,.0f} 件")
+        notes.append(tr(f"系统建议 {system_qty:,.0f} 件 → 外部需求 {quantity:,.0f} 件",
+                        f"System suggested {system_qty:,.0f} pcs → external request {quantity:,.0f} pcs"))
 
     if len(matches) > 1:
         sku = f"{line.base}（{len(matches)} 口味）"
@@ -417,7 +456,7 @@ def _boss_decision(
         priority="P0",  # every external request is P0
         source=SOURCE_BOSS_EDIT if replaced or conflicted else SOURCE_BOSS,
         system_quantity=system_qty,
-        note="；".join(notes),
+        note=tr("；", "; ").join(notes),
         sales_rank=lead.sales_rank if lead and hasattr(lead, "sales_rank") else None,
     )
 

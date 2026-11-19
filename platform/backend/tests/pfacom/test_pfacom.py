@@ -157,6 +157,21 @@ def test_payment_time_lead_and_touch():
     assert o["7"]["lead_days"] == 3.0
 
 
+def test_partial_payment_is_not_paid():
+    raw = sample()
+    # #5 is Prepaid and open: store credit covers $40 of $100.
+    raw["collections"].append(pay(5, "2026-10-08T03:00:00.000+08:00", method="Fund Balance", amount=40.0))
+    r = compute(live.build(raw), SETTINGS)
+    o = by_number(r)["5"]
+    assert (o["paid"], o["partial"], o["collected"], o["ready_at"]) == (False, True, 40.0, None)
+    assert "5" in [x["number"] for x in r["unpaid"]] and "5" not in [x["number"] for x in r["backlog"]]
+    # The rest arrives later: paid, and ready from that payment.
+    raw["collections"].append(pay(5, "2026-10-09T03:00:00.000+08:00", method="Check", amount=60.0))
+    o = by_number(compute(live.build(raw), SETTINGS))["5"]
+    assert (o["paid"], o["partial"], o["paid_at"]) == (True, False, o["ready_at"])
+    assert o["paid_at"] == "2026-10-08T12:00"  # 10-09 03:00 Beijing in Pacific time
+
+
 def test_fulfillment_and_lists():
     r = result()
     f = r["fulfillment"]
@@ -243,42 +258,168 @@ def test_wms_failure_only_warns(monkeypatch):
     monkeypatch.setattr(live, "PfaClient", Client)
     raw = {"orders": [order(1, "2026-10-01T03:00:00+08:00")], "warnings": [], "requests": 0}
     live._wms("tok", 6, raw, None, live._noop)
-    assert "wms" not in raw and "仓库出库记录没有读到" in raw["warnings"][0]
+    assert not raw["wms"] and not raw["wms_read"] and "仓库出库记录没有读到" in raw["warnings"][0]
+
+
+class WmsClient:
+    """A WMS whose list answers per warehouse id: rows, or an error to raise."""
+
+    answers: dict = {}
+    requests = 0
+
+    def __init__(self, *a, **kw):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def default_filter(self, url):
+        return {}
+
+    def paged(self, url, f, **kw):
+        answer = self.answers[f["warehouseId"]]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def map(self, fn, items, progress=None):
+        return [{} for _ in items]
+
+
+def test_wms_keeps_last_rows_for_a_warehouse_it_cant_read(monkeypatch):
+    from pfa_tools.integrations.pfa.client import PfaApiError
+
+    ethel, vernon = live.WMS_WAREHOUSES["Ethel"][0], live.WMS_WAREHOUSES["Vernon 2640"][0]
+    WmsClient.answers = {ethel: PfaApiError(1005, "Do not have permission"),
+                         vernon: [{"id": "new", "externalNumber": "@2", "status": 70, "warehouseName": "Vernon 2640"}]}
+    monkeypatch.setattr(live, "PfaClient", WmsClient)
+    raw = {"orders": [order(1, "2026-10-01T03:00:00+08:00"), order(2, "2026-10-02T03:00:00+08:00", warehouse="Vernon 2640")],
+           "warnings": [], "requests": 0}
+    previous = {"wms": [
+        {"id": "old", "externalNumber": "@1", "status": 160, "warehouseName": "Ethel", "lines": [{"shippedTime": "x"}]},
+        {"id": "stale", "externalNumber": "@2", "status": 50, "warehouseName": "Vernon 2640"},
+    ]}
+    live._wms("tok", 6, raw, previous, live._noop)
+    assert {r["id"] for r in raw["wms"]} == {"new", "old"} and raw["wms_read"]  # Vernon's fresh rows replace its old ones
+    assert next(r for r in raw["wms"] if r["id"] == "old")["lines"] == [{"shippedTime": "x"}]
+    assert "Ethel" in raw["warnings"][0] and "沿用" in raw["warnings"][0]
+
+
+def test_wms_empty_warehouse_counts_as_unread(monkeypatch):
+    WmsClient.answers = {live.WMS_WAREHOUSES["Ethel"][0]: []}
+    monkeypatch.setattr(live, "PfaClient", WmsClient)
+    raw = {"orders": [order(1, "2026-10-01T03:00:00+08:00")], "warnings": [], "requests": 0}
+    previous = {"wms": [{"id": "old", "externalNumber": "@1", "status": 160, "warehouseName": "Ethel"}]}
+    live._wms("tok", 6, raw, previous, live._noop)
+    assert [r["id"] for r in raw["wms"]] == ["old"] and not raw["wms_read"]
+
+
+class SwitchClient:
+    """A login whose Home/Index and company switches are scripted."""
+
+    home: dict = {}
+    refuse: set = set()
+    switched: list = []
+    requests = 0
+
+    def __init__(self, token, concurrency=6):
+        self.token = token
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def get(self, url, **kw):
+        return self.home
+
+    def post(self, url, corpId):
+        from pfa_tools.integrations.pfa.client import PfaApiError
+
+        if corpId in self.refuse:
+            raise PfaApiError(0, "This company is not bound to your account")
+        self.switched.append((self.token, corpId))
+        return {"value": {"identity": f"tok-{len(self.switched)}"}}
+
+
+def fetch_with(monkeypatch, home, refuse=()):
+    """fetch() with the steps recorded in order: (step, token)."""
+    steps = []
+    SwitchClient.home, SwitchClient.refuse, SwitchClient.switched = home, set(refuse), []
+    monkeypatch.setattr(live, "PfaClient", SwitchClient)
+    monkeypatch.setattr(live, "_pull", lambda client, raw, *a: steps.append(("orders", client.token)))
+    monkeypatch.setattr(live, "_payments", lambda client, raw, *a: steps.append(("payments", client.token)))
+    monkeypatch.setattr(live, "_wms", lambda token, *a: steps.append(("wms", token)))
+    raw, token = live.fetch("tok-0")
+    return raw, token, steps
+
+
+def test_orders_and_wms_are_read_before_switching(monkeypatch):
+    from pfa_tools.integrations.pfa.ids import CORP_PFACOM
+
+    raw, token, steps = fetch_with(monkeypatch, {"corpName": "MY SALES LLC", "corps": [{"key": CORP_PFACOM}]})
+    assert steps == [("orders", "tok-0"), ("wms", "tok-0"), ("payments", "tok-1")]
+    assert token == "tok-2" and not raw.get("ended_on_pfacom") and not raw["warnings"]
+
+
+def test_refused_switch_back_is_reported_and_keeps_the_wms(monkeypatch):
+    from pfa_tools.integrations.pfa.ids import CORP_MS, CORP_PFACOM
+
+    raw, token, steps = fetch_with(monkeypatch, {"corpName": "MY SALES LLC", "corps": [{"key": CORP_PFACOM}]}, [CORP_MS])
+    assert ("wms", "tok-0") in steps  # read before the switch
+    assert token == "tok-1" and raw["ended_on_pfacom"]
+    assert "重新登录" in raw["warnings"][0]
+
+
+def test_login_already_on_pfacom_stays_and_is_flagged(monkeypatch):
+    raw, token, steps = fetch_with(monkeypatch, {"corpName": "PFA.com", "corps": []})
+    assert steps == [("orders", "tok-0"), ("wms", "tok-0"), ("payments", "tok-0")]
+    assert SwitchClient.switched == [] and raw["ended_on_pfacom"] and token == "tok-0"
+
+
+def test_pull_signs_in_again_after_ending_on_pfacom(monkeypatch):
+    from pfa_tools.tools.pfacom import service
+
+    calls = []
+    monkeypatch.setattr(service.runs, "latest", lambda: None)
+    monkeypatch.setattr(service.tokens, "get", lambda: "tok")
+    monkeypatch.setattr(service.tokens, "forget", lambda: calls.append("forget"))
+    monkeypatch.setattr(service.tokens, "replace", lambda token: calls.append("replace"))
+    monkeypatch.setattr(service.live, "fetch", lambda *a: ({**sample(), "ended_on_pfacom": True}, "stuck"))
+    monkeypatch.setattr(service.runs, "save", lambda snapshot, raw: "saved")
+    service.pull()
+    assert calls == ["forget"]
+
+
+def test_pull_finds_wms_details_in_an_older_run(monkeypatch):
+    from pfa_tools.tools.pfacom import service
+
+    seen = {}
+    monkeypatch.setattr(service.runs, "latest", lambda: "new")
+    monkeypatch.setattr(service.runs, "load_raw", lambda run_id: {"wms": []})
+    monkeypatch.setattr(service.runs, "latest_wms", lambda: [{"id": "old"}])
+    monkeypatch.setattr(service.tokens, "get", lambda: "tok")
+    monkeypatch.setattr(service.tokens, "replace", lambda token: None)
+
+    def fetch(token, concurrency, previous, progress):
+        seen["wms"] = previous["wms"]
+        return sample(), token
+
+    monkeypatch.setattr(service.live, "fetch", fetch)
+    monkeypatch.setattr(service.runs, "save", lambda snapshot, raw: "saved")
+    assert service.pull() == "saved" and seen["wms"] == [{"id": "old"}]
 
 
 def test_fetch_switches_back_to_a_company_missing_from_the_list(monkeypatch):
-    from pfa_tools.integrations.pfa import endpoints as ep
     from pfa_tools.integrations.pfa.ids import CORP_MS, CORP_PFACOM
 
-    switched, wms_token = [], []
-
-    class Client:
-        requests = 0
-
-        def __init__(self, token, concurrency=6):
-            self.token = token
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-        def get(self, url, **kw):
-            # The list leaves out the company the login is on.
-            return {"corpName": "MY SALES LLC", "corps": [{"key": CORP_PFACOM, "name": "PFA.com"}]}
-
-        def post(self, url, corpId):
-            assert url == ep.CHANGE_LOGIN_CORP
-            switched.append((self.token, corpId))
-            return {"value": {"identity": f"tok-{len(switched)}"}}
-
-    monkeypatch.setattr(live, "PfaClient", Client)
-    monkeypatch.setattr(live, "_pull", lambda client, raw, *a, **kw: None)
-    monkeypatch.setattr(live, "_wms", lambda token, *a: wms_token.append(token))
-    raw, token = live.fetch("tok-0")
-    assert switched == [("tok-0", CORP_PFACOM), ("tok-1", CORP_MS)]
-    assert token == "tok-2" and wms_token == ["tok-2"] and not raw["warnings"]
+    # Home/Index leaves out the company the login is on.
+    fetch_with(monkeypatch, {"corpName": "MY SALES LLC", "corps": [{"key": CORP_PFACOM, "name": "PFA.com"}]})
+    assert SwitchClient.switched == [("tok-0", CORP_PFACOM), ("tok-1", CORP_MS)]
 
 
 def test_customers_and_repurchase():
@@ -320,7 +461,7 @@ def test_previous_logs_reused_for_closed_orders():
     client = Client()
     raw = {"logs": {}, "warnings": []}
     previous = {"orders": [{"id": "a", "status": 40}, {"id": "b", "status": 16}], "logs": {"a": [1], "b": [2]}}
-    live._pull(client, raw, previous, live._noop, payments=False)
+    live._pull(client, raw, previous, live._noop)
     assert client.asked == ["b"] and raw["logs"]["a"] == [1]
 
 

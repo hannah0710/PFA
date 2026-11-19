@@ -20,6 +20,9 @@ def pull(progress: Optional[live.Progress] = None, settings: Optional[Settings] 
     progress(tr("登录（请在弹出的 Chrome 窗口里登录）", "Logging in (sign in in the Chrome window that opens)"))
     token = tokens.get()
     previous = runs.load_raw(runs.latest())
+    if previous is not None and not previous.get("wms"):
+        # The last pull couldn't read the WMS: its details are in an older one.
+        previous = {**previous, "wms": runs.latest_wms()}
     try:
         raw, token = live.fetch(token, settings.concurrency, previous, progress)
     except PfaApiError as exc:
@@ -31,7 +34,11 @@ def pull(progress: Optional[live.Progress] = None, settings: Optional[Settings] 
     except Exception:
         tokens.forget()
         raise
-    tokens.replace(token)
+    if raw.get("ended_on_pfacom"):
+        # Stuck there, where the WMS answers nothing: a new sign-in starts on the person's own company.
+        tokens.forget()
+    else:
+        tokens.replace(token)
     return runs.save(live.build(raw), raw)
 
 

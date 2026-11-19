@@ -14,10 +14,13 @@ WAREHOUSE_ETHEL = "d0c92ec6-62cc-4398-9e0f-fc60b25060cf"  # MY SALES
 WAREHOUSE_HELLER = "79bc7e2b-b997-45ca-a89a-e9be35873e57"  # MY SALES
 
 #: Warehouses a tool can be pointed at: name → (warehouse id, owning corp id).
-#: Only Vernon has been checked end to end; NJ warehouses are shared by
-#: several companies and need confirming before they're added.
+#: The NJ pair, checked 2026-11-10: every locked order there (MY SALES,
+#: United Scents and PFA.com orders alike) lists under MY SALES; MY TRADING,
+#: NY and United Scents list none. Names as the transport orders spell them.
 WAREHOUSES = {
     "Vernon 2640": (WAREHOUSE_VERNON, CORP_MT),
+    "Ethel": (WAREHOUSE_ETHEL, CORP_MS),
+    "Heller": (WAREHOUSE_HELLER, CORP_MS),
 }
 
 #: Customers known by id, so exclusions don't depend on how a name is typed.

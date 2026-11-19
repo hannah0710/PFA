@@ -59,6 +59,15 @@ def latest() -> Optional[str]:
     return runs[0]["id"] if runs else None
 
 
+def latest_wms() -> list[dict]:
+    """The outbound orders of the newest pull that has any."""
+    for run in list_runs():
+        wms = (load_raw(run["id"]) or {}).get("wms")
+        if wms:
+            return wms
+    return []
+
+
 def load_raw(run_id: Optional[str]) -> Optional[dict]:
     """A saved pull's raw responses (None if there's none) — the next pull
     reuses the change logs of orders already closed."""

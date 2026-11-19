@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
+from pfa_tools.core.i18n import tr
 from .models import Decision, ProductRow
 from .rules.priority import decision_region
 
@@ -20,6 +21,7 @@ from .rules.priority import decision_region
 REGION_WAREHOUSES = {"NJ": ("NJ(Heller)", "NJ(Ethel)"), "CA": ("CA",)}
 _REGION_OF = {w: r for r, whs in REGION_WAREHOUSES.items() for w in whs}
 NOTE = "该仓已设清仓"
+NOTE_EN = "clearance set for this warehouse"
 SOURCE_SYSTEM = "系统"
 
 
@@ -63,7 +65,8 @@ class Clearance:
             elif d.source == SOURCE_SYSTEM:
                 dropped += 1
             else:
-                out.append(d if NOTE in d.note else d.model_copy(update={"note": "；".join(x for x in (d.note, NOTE) if x)}))
+                note = tr(NOTE, NOTE_EN)
+                out.append(d if note in d.note else d.model_copy(update={"note": tr("；", "; ").join(x for x in (d.note, note) if x)}))
         return out, dropped
 
     def keep(self, items: Iterable) -> list:
