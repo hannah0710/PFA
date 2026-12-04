@@ -87,7 +87,9 @@ A suggestion with nothing left is dropped; what's left is rounded up to whole
 cases, and the note says 「已扣除待审核订单 #单号 N 件」. On 10-09, the 3 pending
 orders removed 16 rows and reduced 1.
 
-External-request quantities that aren't whole cases are rounded **down** to
+External-request quantities are read by their unit: `PC` / `PCS` / `件` (or none)
+are pieces, `CS` / `CASE(S)` / `箱` are cases (× case pack = pieces; with no
+case pack the line is flagged and its pieces left blank). Quantities that aren't whole cases are rounded **down** to
 whole cases; the note keeps the original. A code the report doesn't carry
 takes its case pack from the product master (`saleCaseRate`).
 

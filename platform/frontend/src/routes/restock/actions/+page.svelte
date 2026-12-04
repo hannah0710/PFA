@@ -158,7 +158,7 @@
 			<button class="btn btn-ghost" onclick={() => (bossOpen = !bossOpen)}>{bossOpen ? t('收起', 'Close') : t('编辑', 'Edit')}</button>
 		</div>
 		{#if bossOpen}
-			<textarea class="input" style="margin-top:var(--space-3)" bind:value={bossText} placeholder={'Ethel仓释放\n89156 2400PC\n\n洛杉矶锁定库存转电商仓\n89579 30PC‼️'}></textarea>
+			<textarea class="input" style="margin-top:var(--space-3)" bind:value={bossText} placeholder={'Ethel仓释放\n89156 2400PC\n69341 10CS\n\n洛杉矶锁定库存转电商仓\n89579 30PC‼️'}></textarea>
 			<div style="display:flex;gap:var(--space-2);margin-top:var(--space-2);flex-wrap:wrap">
 				<button class="btn" disabled={bossBusy || !bossText.trim()} onclick={doPreview}>{t('解析预览', 'Parse and preview')}</button>
 				{#if data.boss_text}<button class="btn btn-ghost" disabled={bossBusy} onclick={() => apply('')}>{t('清除外部需求', 'Clear external requests')}</button>{/if}
