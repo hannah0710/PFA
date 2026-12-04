@@ -366,7 +366,8 @@ def boss_preview(body: dict = Body(...)) -> dict:
         lines.append({
             "line_no": line.line_no, "text": line.text, "warehouse": line.warehouse,
             "operation": line.operation_zh, "code": display_code(dec.sku, v.result.codes),
-            "quantity": line.quantity, "cases": dec.quantity_cases, "urgent": line.urgent,
+            "quantity": line.quantity if line.unit == boss.UNIT_PC else dec.quantity,
+            "cases": dec.quantity_cases, "unit": line.unit, "urgent": line.urgent,
             "note": dec.note, "source": dec.source,
         })
     return {

@@ -93,8 +93,10 @@ export interface BossPreview {
 		warehouse: string;
 		operation: string;
 		code: string;
-		quantity: number;
+		quantity: number | null;
 		cases: number | null;
+		/** 'pc' = written in pieces, 'cs' = written in cases */
+		unit: 'pc' | 'cs';
 		urgent: boolean;
 		note: string;
 		source: string;

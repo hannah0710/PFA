@@ -309,3 +309,41 @@ def test_a_return_to_wholesale_drops_the_systems_transfer_there():
     assert (d.action, d.from_warehouse, d.to_warehouse, d.quantity) == ("RETURN_TO_WHOLESALE", "NJ(Heller)", "NJ(Heller)", 9600)
     assert "与系统建议相反：锁定库存转电商仓" in d.note
     assert chinese_action(d) == "Heller电商仓退回批发仓"
+
+
+def test_the_unit_decides_pieces_or_cases():
+    parsed = boss.parse("Ethel仓释放\n89156 2400PC\n89157 10CS\n89158 3 cs ‼️\n89159 5箱\n89160 48\n89161 12CASES\n")
+    assert parsed.errors == []
+    units = {l.base: (l.quantity, l.unit) for l in parsed.lines}
+    assert units == {
+        "89156": (2400, boss.UNIT_PC), "89157": (10, boss.UNIT_CS), "89158": (3, boss.UNIT_CS),
+        "89159": (5, boss.UNIT_CS), "89160": (48, boss.UNIT_PC), "89161": (12, boss.UNIT_CS),
+    }
+    assert parsed.lines[2].urgent
+
+
+def test_cases_are_turned_into_pieces_with_the_case_pack():
+    products = [product("89157-A", "p1", case=24.0)]
+    [d] = boss.merge([], boss.parse("Ethel仓释放\n89157 10CS"), products)
+    assert (d.quantity, d.quantity_cases) == (240, 10)
+    assert "10 箱 × 箱规 24 = 240 件" in d.note
+
+
+def test_cases_replace_a_system_suggestion_in_pieces():
+    products = [product("89157-A", "p1", case=24.0)]
+    system = [decision("89157-A", "p1", boss.RELEASE_LOCK, "NJ(Ethel)", 480)]
+    [d] = boss.merge(system, boss.parse("Ethel仓释放\n89157 5CS"), products)
+    assert (d.quantity, d.quantity_cases, d.system_quantity) == (120, 5, 480)
+    assert "系统建议 480 件 → 外部需求 120 件" in d.note
+
+
+def test_cases_without_a_case_pack_are_flagged_not_guessed():
+    [d] = boss.merge([], boss.parse("Ethel仓释放\n99999 4CS"), [])
+    assert (d.quantity, d.quantity_cases) == (None, 4)
+    assert "没有箱规" in d.note
+
+
+def test_part_cases_are_rounded_down():
+    products = [product("89157-A", "p1", case=24.0)]
+    [d] = boss.merge([], boss.parse("Ethel仓释放\n89157 2.5CS"), products)
+    assert (d.quantity, d.quantity_cases) == (48, 2)

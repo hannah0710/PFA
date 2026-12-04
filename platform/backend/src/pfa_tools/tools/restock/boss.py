@@ -25,9 +25,11 @@ the retail SKU as written, then retail SKUs starting with it (`89156` →
 `89156-A`, `87643` → `87643-6-COLOR_MIXING`). A code matching several unrelated
 products is flagged rather than guessed. Every external line is P0; ‼️ only
 adds "紧急" to the reason.
-Quantities are pieces; for a bundle, singles — the same unit the system sizes
-bundles in. A quantity that isn't whole cases is rounded down to whole cases
-(the original is kept in the note).
+The unit after the number decides what it counts: `PC` / `PCS` / `件` (or no
+unit) are pieces — for a bundle, singles, the same unit the system sizes
+bundles in; `CS` / `CASE(S)` / `箱` are cases, turned into pieces with the
+product's case pack. A quantity that isn't whole cases is rounded down to
+whole cases (the original is kept in the note).
 """
 
 import difflib
@@ -104,10 +106,17 @@ _OPERATIONS = [
 _ITEM = re.compile(
     # The code: letters, digits and hyphens with at least one digit —
     # 89156, 24051-12, OL87121, ST-30203, 60393-4-COLOR_MIXING — then the
-    # quantity, then anything else the line says (read by _tail).
-    r"^\s*((?=[A-Za-z\d-]*\d)[A-Za-z\d][A-Za-z\d_-]*)\s+([\d,]+(?:\.\d+)?)\s*(?:PCS?|件)?(?![A-Za-z\d])(.*)$",
+    # quantity and its unit (pieces or cases), then anything else the line
+    # says (read by _tail).
+    r"^\s*((?=[A-Za-z\d-]*\d)[A-Za-z\d][A-Za-z\d_-]*)\s+([\d,]+(?:\.\d+)?)\s*"
+    r"(PCS?|件|CS|CASES?|箱)?(?![A-Za-z\d])(.*)$",
     re.I,
 )
+#: Units that mean cases; anything else (PC, PCS, 件, none) is pieces.
+_CASE_UNITS = {"CS", "CASE", "CASES", "箱"}
+UNIT_PC = "pc"
+UNIT_CS = "cs"
+
 _URGENT = re.compile(r"‼️|‼|!!")
 _BRACKETS = "（）()【】[]"
 
@@ -220,6 +229,8 @@ class BossLine:
     to_region: Optional[str] = None
     #: Whatever else the line says after the quantity, kept as its note.
     remark: str = ""
+    #: What `quantity` counts: pieces (UNIT_PC) or cases (UNIT_CS).
+    unit: str = UNIT_PC
 
     @property
     def kind(self) -> str:
@@ -276,7 +287,8 @@ def parse(text: str) -> Parsed:
                 out.errors.append((no, raw, why))
                 continue
             warehouse, region, action, pool, to_region = header
-            urgent, note, remark = _tail(item.group(3) or "")
+            urgent, note, remark = _tail(item.group(4) or "")
+            unit = UNIT_CS if (item.group(3) or "").upper() in _CASE_UNITS else UNIT_PC
             if note and action == RELEASE_LOCK:
                 pool = _RELEASE_POOL[note]  # release expected / on-hand locks
             elif note and action == LOCK_STOCK:
@@ -295,6 +307,7 @@ def parse(text: str) -> Parsed:
                     pool_note=note,
                     to_region=to_region,
                     remark=remark,
+                    unit=unit,
                 )
             )
             continue
@@ -316,8 +329,8 @@ def parse(text: str) -> Parsed:
                 "Warehouse or operation not recognised (e.g. Ethel仓释放, 洛杉矶锁定库存转电商仓, 美西调美东)",
             )))
         else:
-            out.errors.append((no, raw, tr("既不是标题行，也不是「货号 数量PC」",
-                                           "Neither a heading line nor \"code quantityPC\"")))
+            out.errors.append((no, raw, tr("既不是标题行，也不是「货号 数量PC / 数量CS」",
+                                           "Neither a heading line nor \"code quantityPC / quantityCS\"")))
     return out
 
 
@@ -404,9 +417,27 @@ def _boss_decision(
                             "Not on the restock report, and the product master has no case pack"))
         else:
             notes.append(tr("报表中无此商品", "Not on the report"))
-    quantity = line.quantity
-    cases = line.quantity / case if case else None
-    if cases is not None and abs(cases - round(cases)) > 1e-9:
+    quantity: Optional[float]
+    if line.unit == UNIT_CS:
+        # Written in cases: pieces come from the case pack.
+        cases = line.quantity
+        if abs(cases - round(cases)) > 1e-9:
+            whole = math.floor(cases + 1e-9)
+            notes.append(tr(f"非整箱：写的是 {cases:,.2f} 箱，按 {whole} 箱",
+                            f"Not whole cases: {cases:,.2f} cases written; taking {whole} cases"))
+            cases = whole
+        if case:
+            quantity = cases * case
+            notes.append(tr(f"按箱写：{cases:,.0f} 箱 × 箱规 {case:,.0f} = {quantity:,.0f} 件",
+                            f"Written in cases: {cases:,.0f} cases × case pack {case:,.0f} = {quantity:,.0f} pcs"))
+        else:
+            quantity = None
+            notes.append(tr(f"按箱写（{cases:,.0f} 箱），但没有箱规，件数无法换算，请人工确认",
+                            f"Written in cases ({cases:,.0f}) but no case pack is known; pieces can't be worked out — check by hand"))
+    else:
+        quantity = line.quantity
+        cases = line.quantity / case if case else None
+    if line.unit == UNIT_PC and cases is not None and abs(cases - round(cases)) > 1e-9:
         # Not a whole number of cases: round down to whole cases.
         whole = math.floor(cases + 1e-9)
         quantity = whole * case
@@ -424,7 +455,7 @@ def _boss_decision(
         notes.append(tr("与系统建议相反：", "Opposite to the system's suggestion: ")
                      + tr("、", ", ").join(sorted({operation(_kind(d.action, _pool(d))) for d in conflicted})))
     system_qty = sum(d.quantity or 0 for d in replaced) if replaced else None
-    if replaced and system_qty != quantity:
+    if replaced and quantity is not None and system_qty != quantity:
         notes.append(tr(f"系统建议 {system_qty:,.0f} 件 → 外部需求 {quantity:,.0f} 件",
                         f"System suggested {system_qty:,.0f} pcs → external request {quantity:,.0f} pcs"))
 
