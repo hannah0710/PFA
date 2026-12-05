@@ -36,6 +36,22 @@ _WAREHOUSE_FIELDS = {
     "quantityOnlineOrderLock": "online_order_lock",
 }
 
+#: (approved field, its wait-audit field). The portal's lock figure already
+#: includes the wait-audit part: on every pending local lock across 21 days of
+#: pulls, `quantityOwnOrderLock` equals the portal's own total lock
+#: (`replaceProductStocks[].quantityOrderLock`) with the wait-audit amount inside
+#: it — 69300 at NJ(Heller) reads 2,400 locked, 2,400 wait-audit, 2,400 total.
+#: Taken at face value, the pending part counts twice (2026-12-04: NJ read 68.9
+#: days of lock cover, really 47.3, so no lock was suggested). Washed here so
+#: the locked fields are approved-only, as the model documents. Applied to all
+#: three kinds: expected follows the same pattern (pending never exceeds it);
+#: transfer has never carried a pending lock to check against.
+_PENDING_INSIDE = (
+    ("wholesale_locked_local", "wholesale_locked_local_pending"),
+    ("wholesale_locked_transfer", "wholesale_locked_transfer_pending"),
+    ("wholesale_locked_expected", "wholesale_locked_expected_pending"),
+)
+
 _TEXT_FIELDS = {
     "product_id",
     "sku",
@@ -108,6 +124,8 @@ def wash_warehouse(entry: dict, soldout_names: set[str]) -> WarehouseStock:
     )
     for api_field, our_field in _WAREHOUSE_FIELDS.items():
         setattr(stock, our_field, _num(entry.get(api_field)))
+    for approved, pending in _PENDING_INSIDE:
+        setattr(stock, approved, max(getattr(stock, approved) - getattr(stock, pending), 0.0))
     # Negative unlocked expected = locked beyond what's inbound (seen on 60118-A
     # at CA: -312 against 552 locked). Nothing is available there, and a
     # negative would drag "wholesale saleable + expected" under zero — reading

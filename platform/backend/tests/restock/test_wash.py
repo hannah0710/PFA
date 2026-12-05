@@ -7,6 +7,7 @@ from pfa_tools.tools.restock.wash import (
     warehouse_names,
     wash_row,
     wash_rows,
+    wash_warehouse,
 )
 
 
@@ -49,14 +50,43 @@ def test_retail_saleable_matches_the_export(raw_row_by_sku):
 
 
 def test_pending_locks_are_kept_separate(raw_row_by_sku):
-    """The wait-audit numbers the Excel export omits."""
-    product = wash_row(raw_row_by_sku["89991-8-COLOR_MIXING"])
+    """The wait-audit numbers the Excel export omits.
+
+    The portal's `quantityOwnOrderLock` already *includes* the wait-audit lock:
+    at NJ(Heller) it reads 4,650 with 2,400 wait-audit, and the portal's own
+    total (`replaceProductStocks[].quantityOrderLock`) is 4,650, not 7,050.
+    So approved is 2,250, and approved + pending is the portal's total.
+    """
+    raw = raw_row_by_sku["89991-8-COLOR_MIXING"]
+    raw_heller = next(s for s in raw["sums"] if s["warehouseName"] == "NJ(Heller)")
+    portal_total = sum(x["quantityOrderLock"] for x in raw_heller["replaceProductStocks"])
+
+    product = wash_row(raw)
     heller = product.warehouses["NJ(Heller)"]
     assert heller.wholesale_locked_local_pending == 2400
-    assert heller.locked_local_incl_pending == (
-        heller.wholesale_locked_local + 2400
-    )
+    assert heller.wholesale_locked_local == 4650 - 2400
+    assert heller.locked_local_incl_pending == portal_total == 4650
     assert product.total_locked_incl_pending == product.total_locked + 2400
+
+
+def test_wait_audit_lock_is_never_counted_twice():
+    """Wait-audit locks sit inside the approved-plus-pending figure the portal
+    reports, for every lock kind; approved is what's left, never below 0."""
+    entry = {
+        "warehouseName": "NJ(Heller)",
+        "quantityOwnOrderLock": 2400,
+        "quantityOwnWaitAuditOrderLock": 2400,
+        "quantityTransferOrderLock": 500,
+        "quantityTransferWaitAuditOrderLock": 200,
+        "quantityWholesaleLockedExpected": 100,
+        "quantityWholesaleWaitAuditLockedExpected": 300,
+    }
+    stock = wash_warehouse(entry, set())
+    assert (stock.wholesale_locked_local, stock.wholesale_locked_local_pending) == (0, 2400)
+    assert (stock.wholesale_locked_transfer, stock.wholesale_locked_transfer_pending) == (300, 200)
+    # Pending above the reported figure: approved floors at 0, pending kept.
+    assert (stock.wholesale_locked_expected, stock.wholesale_locked_expected_pending) == (0, 300)
+    assert stock.locked_local_incl_pending == 2400
 
 
 def test_soldout_warehouse_is_recorded(raw_row_by_sku):
