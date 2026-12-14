@@ -13,7 +13,7 @@
 		['action', t('需要处理', 'Needs action')],
 		['selling', t('有销量', 'Selling')],
 		['all', t('全部', 'All')],
-		['missing', t('my168 无此 SKU', 'Not on my168')],
+		['missing', t('my168 无库存记录', 'No stock on my168')],
 		['inactive', t('listing 已下架', 'Listings not live')]
 	]);
 	const ACTION = new Set(['purchase', 'transfer', 'to_retail']);
@@ -151,7 +151,7 @@
 											{#each regions as region}{t(` · ${region} 日均 ${n(s.daily[region], 1)} 件`, ` · ${region} ${n(s.daily[region], 1)} pcs/day`)}{/each}
 										</div>
 									{:else}
-										<div class="text-muted small">{t('my168 线上库存里没有这个 SKU（可能还没建电商 SKU）。', 'This SKU is not in my168 online stock (it may have no retail SKU yet).')}</div>
+										<div class="text-muted small">{t('my168 线上库存里没有这个 SKU（还没建电商 SKU，或各仓都是 0）。', 'my168 online stock does not list this SKU (no retail SKU yet, or zero in every warehouse).')}</div>
 									{/if}
 								</div>
 								<div style="max-width:440px">

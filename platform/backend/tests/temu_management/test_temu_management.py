@@ -375,3 +375,13 @@ def test_api_edit_and_result(monkeypatch):
     monkeypatch.setattr("pfa_tools.tools.temu_management.service.sync_sheet", private)
     res = client.post("/api/temu_management/sync")
     assert res.status_code == 400 and "private" in res.json()["detail"]
+
+
+def test_a_selling_sku_without_stock_rows_is_out_of_stock_not_missing():
+    store.sync_catalog(_wb())
+    store.save_pull([], 1, 0, [])
+    orders = [_order((NOW - timedelta(days=2)).isoformat(), "NJ(Heller)", [_line("x", 1, [("DBW550PL-A", 20)])])]
+    out = compute.compute(store.pull(), store.products(), store.listings(), orders, Settings(), NOW)
+    pl = next(r for r in out["skus"] if r["sku"] == "DBW550PL")
+    assert pl["found"] and pl["status"] == "purchase"
+    assert next(r for r in out["skus"] if r["sku"] == "OS140-W")["status"] == "missing"

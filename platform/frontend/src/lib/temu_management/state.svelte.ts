@@ -130,7 +130,7 @@ export function statusLabel(s: Status): string {
 		to_retail: t('批发转电商', 'Wholesale → retail'),
 		ok: t('够用', 'OK'),
 		inactive: t('listing 已下架', 'Listings not live'),
-		missing: t('my168 无此 SKU', 'Not on my168')
+		missing: t('my168 无库存记录', 'No stock on my168')
 	}[s];
 }
 

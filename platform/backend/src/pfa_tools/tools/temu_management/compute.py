@@ -231,11 +231,15 @@ def compute(pull: Optional[dict], products: list[dict], listings: list[dict], or
     for p in products:
         sku = p["sku"]
         whs = stock.get(sku)
+        pcs = sold["pieces"].get(sku)
+        if whs is None and pcs:
+            # my168's stock list leaves out products with no stock anywhere;
+            # one that sells is out of stock, not unknown.
+            whs = {}
         warehouses.update((whs or {}).keys())
         regions = by_region(whs) if whs is not None else None
         if regions is not None:
             region_stock[sku] = regions
-        pcs = sold["pieces"].get(sku)
         region_sales = {w: {r: (pcs[w].get(r, 0.0) if pcs else 0.0) for r in REGIONS} for w in WINDOWS}
         daily = {r: region_sales[s.demand_window][r] / s.demand_window for r in REGIONS}
         active = bool(alive_used.get(sku)) or not used.get(sku)
