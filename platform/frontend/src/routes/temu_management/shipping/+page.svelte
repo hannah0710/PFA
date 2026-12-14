@@ -66,6 +66,23 @@
 
 	const id = () => batch!.id;
 
+	let dragging = $state(false);
+
+	/** Files dropped on the labels card: a PDF is the labels, a sheet the new export. */
+	function dropLabels(e: DragEvent) {
+		e.preventDefault();
+		dragging = false;
+		for (const f of Array.from(e.dataTransfer?.files ?? [])) {
+			if (/\.pdf$/i.test(f.name)) labelPdf = f;
+			else if (/\.(xlsx|csv)$/i.test(f.name)) labelReport = f;
+		}
+	}
+
+	async function uploadLabels() {
+		await act(() => api.labels(id(), labelPdf, labelReport), t('已匹配面单。', 'Labels matched.'));
+		if (!error) labelPdf = labelReport = null;
+	}
+
 	/** 45.4 oz → { lb: 2, oz: 13.4 }: whole pounds and the ounces left over, as the label form takes them. */
 	function lbOz(weightOz: number): { lb: number; oz: number } {
 		const lb = Math.floor((weightOz + 1e-9) / 16);
@@ -184,15 +201,31 @@
 			<a class="btn" href={api.purchaseListUrl(batch.id)}>{t('下载面单购买清单', 'Download label purchase list')}</a>
 		</div>
 
-		<div class="card step">
+		<div class="card step" class:drop={dragging} role="region" aria-label={t('上传面单', 'Upload labels')}
+			ondragover={(e) => { e.preventDefault(); dragging = true; }}
+			ondragleave={() => (dragging = false)}
+			ondrop={dropLabels}>
 			<div class="card-kicker">3 · {t('上传面单', 'Upload labels')}</div>
 			<p class="small">
 				{t(`有 tracking ${c.tracking} / ${c.orders}，面单已匹配 ${c.labels}。`, `${c.tracking} / ${c.orders} with tracking, ${c.labels} labels matched.`)}
 				{#if batch.unmatched_pages.length}<br /><span style="color:var(--color-danger, #c0392b)">{t('PDF 里有页没对上订单：第 ', 'PDF pages matching no order: ')}{batch.unmatched_pages.map((p) => p + 1).join(', ')}{t(' 页', '')}</span>{/if}
 			</p>
-			<label class="field small">{t('merged 面单 PDF', 'Merged label PDF')} <input type="file" accept=".pdf" onchange={(e) => (labelPdf = pickFile(e))} /></label>
-			<label class="field small">{t('买完面单后的订单表', 'Order export after buying')} <input type="file" accept=".xlsx,.csv" onchange={(e) => (labelReport = pickFile(e))} /></label>
-			<button class="btn" disabled={!labelPdf && !labelReport} onclick={() => act(() => api.labels(id(), labelPdf, labelReport), t('已匹配面单。', 'Labels matched.'))}>{t('上传并匹配', 'Upload and match')}</button>
+			<div class="pick">
+				<label class="btn">
+					{t('选择面单 PDF', 'Choose label PDF')}
+					<input type="file" accept=".pdf" style="display:none" onchange={(e) => (labelPdf = pickFile(e))} />
+				</label>
+				<span class="small {labelPdf ? '' : 'text-muted'}">{labelPdf?.name ?? t('未选', 'none')}</span>
+			</div>
+			<div class="pick">
+				<label class="btn">
+					{t('选择买完面单后的订单表', 'Choose the order export after buying')}
+					<input type="file" accept=".xlsx,.csv" style="display:none" onchange={(e) => (labelReport = pickFile(e))} />
+				</label>
+				<span class="small {labelReport ? '' : 'text-muted'}">{labelReport?.name ?? t('未选', 'none')}</span>
+			</div>
+			<button class="btn" disabled={!labelPdf && !labelReport} onclick={uploadLabels}>{t('上传并匹配', 'Upload and match')}</button>
+			<p class="text-muted small">{t('也可以把 PDF 和订单表直接拖到这张卡片上。', 'Or drag the PDF and the order export onto this card.')}</p>
 		</div>
 
 		<div class="card step">
@@ -314,11 +347,16 @@
 	.step p {
 		margin: var(--space-2) 0;
 	}
-	.step .field {
+	.pick {
 		display: flex;
-		flex-direction: column;
-		gap: 4px;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
 		margin-bottom: var(--space-2);
+	}
+	.step.drop {
+		outline: 2px dashed var(--color-accent, #b07d3b);
+		outline-offset: -6px;
 	}
 	.row-btns {
 		display: flex;
