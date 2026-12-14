@@ -1,65 +1,79 @@
 # Temu 管理 (`tools/temu_management/`, pages `/temu_management`)
 
-Two questions for the Temu SKUs:
+For the Temu SKUs and listings:
 
-- how much stock each SKU has in each warehouse — NJ (Ethel, Heller) and CA,
-  retail and wholesale, on hand and incoming — and whether a region needs
-  replenishing, a transfer, or a purchase;
-- for each Temu listing: its size (L × W × H, inches), weight (lb + oz),
-  whether it is live, and how many the current stock can make.
+- how much e-commerce (retail) and wholesale stock each SKU has in NJ and CA,
+  how fast it sells from each, and whether a region needs stock moved from
+  wholesale, a transfer from the other region, or a purchase;
+- each listing's size (L × W × H, inches), weight (lb + oz), live status and
+  sales, and how many the current stock can make;
+- the Temu orders themselves.
 
-## Catalog
+## Where the data comes from
 
-Import `Temu选品.xlsx` on 设置与导入 (or `./pfa temu import FILE.xlsx`):
+| What | Source | Login |
+|---|---|---|
+| SKUs, listings | Google Sheet "Temu选品" (Summary + Listing tabs), read as CSV export | none — the sheet is link-shared, read only |
+| Stock | my168.com online stock (`OnlineStocks/OnlineStockPaged`) | attended my168 login |
+| Sales | my168.com online orders (`OnlineOrders/OnlineOrderPaged` + `OnlineOrderGet`) | same |
+| Size, weight, live, note | entered on the listings page | — |
 
-- **Summary** → the SKUs. `ITEM NO.` is the wholesale number; the report's
-  retail SKU is usually `<ITEM NO.>-A`.
-- **Listing** → one listing per row, keyed by `#`. `ITEM NO.` is one SKU
-  (`Pack` units of it) or several joined with `+`, each optionally `*n`. When
-  the parts don't add up to `Pack` but `Pack` splits evenly over them
-  (`W + R + L + K*2`, pack 8 → 2 each) the even split is used; otherwise the
-  listing is flagged.
+The sheet link and the two tabs' gids are in 设置. "只同步表格" reads the sheet
+alone; "刷新全部数据" reads the sheet, then my168.
 
-Re-importing updates what the workbook says. What people entered on the
-listings page (size, weight, live, note) is never overwritten.
+### Sheet (`sheet.py`, `catalog.py`)
 
-## Stock
+- **Summary**: `ITEM NO.` = the SKU (wholesale number; my168's retail SKU is
+  usually `<ITEM NO.>-A`).
+- **Listing**: one row per listing. `ITEM NO.` is one SKU (`Pack` units) or
+  several joined with `+`, each optionally `*n`; when those don't add up to
+  `Pack` but `Pack` splits evenly over the parts (`W + R + L + K*2`, pack 8 →
+  2 each), the even split is used, otherwise the listing is flagged.
+- A sheet row is matched to a stored listing by Temu SKU ID, then name +
+  ITEM NO., then `#` — so moving or inserting rows keeps what was entered for
+  each listing. Listings deleted from the sheet are kept, marked "表格里已删".
 
-拉取最新库存 logs in the shared way (a Chrome window, the person types the
-code; the token stays in memory) and reads
-https://biz.pfa.com/online-statistics/sales-restock-analysis — the same
-endpoints as the restock tool (`OnlineSalesRestockAnalysisManage` / `…Paged`,
-see `tools/restock/README.md`). The page's default filter, with
-`existingSales: false` (most Temu SKUs have no sales yet) and `number` set to
-one SKU per request. If more than half the SKUs come back empty, the whole
-report is read once and matched locally instead.
+### my168 (`integrations/my168/`, `source.py`)
 
-Per warehouse (`sums`), in pieces:
+Read from the site's own JS bundle (`https://www.my168.com/_nuxt/*.js`). Every
+call is a multipart POST to `https://my168.com/<Controller>/<Action>`; list
+calls take `filter` + `pageInfo` JSON strings and answer `{datas, pageInfo}`
+(`pageInfo.amount` = rows). Headers: `ide` (token), `lang`, `service: YesShop`,
+`area` (company), `hostname`, `offset_hours`. The login is attended like
+biz.pfa.com's: a Chrome window opens at my168.com/login, the person signs in,
+the token is read from the `ide` cookie and kept in memory only.
 
-| Column | Field |
-|---|---|
-| Retail on hand | `quantityAvailable` |
-| Retail incoming | `quantityBookingWaitReceive` + `quantityTransferWaitReceive` |
-| Wholesale on hand | `quantityWholesaleAvaialble` |
-| Wholesale incoming | `quantityWholesaleExpected` |
-| Wholesale locked | own + transfer order locks, pending approval included |
-
-Two retail SKUs of one wholesale product add their retail stock; the wholesale
-stock they both report is counted once.
+- Warehouses: `onlineWarehouseSelectAsEnumObjects` with `useWarehouseId=true`
+  (without it the ids differ and every list comes back empty). This account
+  sees **NJ(Heller)** and **CA**.
+- Stock per warehouse: `quantityAvailable` (电商可用), `quantityWaitReceive`
+  (待收货), `quantityOutbounding`, `quantityAbnormal`,
+  `quantityWholesaleAvaialble` (sic, 批发可用), `quantityOrderLock` (批发锁定),
+  `rate` (case pack). my168 has no wholesale in-transit figure.
+- Orders: headers for the last `order_days` days, then each order's lines.
+  A line's `shopProductNumber` is the **Temu SKU ID** (matches the sheet's
+  Temu SKU ID column) and its `items` are the retail SKUs and pieces actually
+  shipped (a mix set is split). An order already read and finished (shipped
+  or cancelled) is not read again. Times are converted from +08:00 to local.
 
 ## Suggestions (`compute.py`)
 
-Daily demand = the report's 7- or 30-day average, split NJ / CA by 设置's NJ
-share. A region is low when retail on hand + incoming covers fewer than
-`low_days`; the gap up to `target_days` is filled, in order, from that
-region's wholesale stock (→ retail), the other region's spare retail then
-wholesale (transfer), wholesale incoming (wait), and the rest is a purchase.
-Quantities round up to whole cases where stock allows. Only SKUs used by a
-live listing (or by no listing) get suggestions.
+Demand per SKU per region = pieces shipped from that region on Temu orders in
+the last 7 or 30 days (设置), cancelled orders left out. A region is low when
+retail available + wait-receive covers fewer than `low_days`; the gap up to
+`target_days` is filled from that region's wholesale (→ retail), then the
+other region's spare retail, then its wholesale (transfer), and the rest is a
+purchase. Quantities round up to whole cases where stock allows. Only SKUs
+used by a live listing (or by none) get suggestions.
+
+Listing sales are matched by Temu SKU ID; listings without one in the sheet
+show "—". Temu SKU IDs that had orders but no listing are listed on the stock
+page so the sheet can be completed.
 
 ## Storage
 
-`~/.pfa-tools/temu_management/temu.db` (SQLite):
-`products`, `listings` (with the entered fields), `listing_edits` (every
-change: field, old, new, when), and every pull in `pulls` / `stock` / `sales`
-— kept, so earlier stock can be read back (`/api/temu_management/skus/<sku>/history`).
+`~/.pfa-tools/temu_management/temu.db` (SQLite): `products`, `listings` (with
+the entered fields), `listing_edits` (every change), `syncs`, every my168
+stock pull (`pulls` / `stock`), and every order read (`orders`, `order_lines`,
+`order_items`). Version 1 databases (Excel import) are migrated on first use;
+entered fields and their history carry over.

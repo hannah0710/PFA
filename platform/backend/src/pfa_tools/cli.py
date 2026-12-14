@@ -11,8 +11,8 @@
     ./pfa transit probe               print one response per transport endpoint
     ./pfa pfacom pull                 log in, pull PFA.com's sales orders, save the run
     ./pfa pfacom show                 print the latest run's summary (since the launch date)
-    ./pfa temu import FILE.xlsx       import the Temu catalog (Summary + Listing sheets)
-    ./pfa temu pull                   log in, pull every Temu SKU's stock, save it
+    ./pfa temu sync                   read the Temu Google Sheet (SKUs + listings)
+    ./pfa temu pull                   sheet, then log in to my168: stock + Temu orders
     ./pfa temu show                   print the latest pull's suggestions
     ./pfa restock run                 log in, pull the restock report, write Excel + HTML
     ./pfa restock run --replay DIR    recompute a saved day's raw/ folder
@@ -321,28 +321,28 @@ def _pfacom_summary(run_id: str) -> None:
         typer.echo(f"  ! {w}")
 
 
-@temu.command("import")
-def temu_import(path: Path = typer.Argument(..., exists=True, help="Temu选品.xlsx")) -> None:
-    """Import the catalog; what people entered on the listings page stays."""
-    from pfa_tools.tools.temu_management import catalog, store
+@temu.command("sync")
+def temu_sync() -> None:
+    """Read the Google Sheet; what people entered on the listings page stays."""
+    from pfa_tools.tools.temu_management import service
 
-    out = store.import_workbook(catalog.read(path.read_bytes()))
-    typer.echo(f"products {out['products']} · listings {out['listings']} "
-               f"(new {out['new_listings']}, updated {out['updated_listings']})")
+    out = service.sync_sheet()
+    typer.echo(f"products {out['products']} · listings {out['listings']} (new {out['added']}, gone {out['removed']})")
     for w in out["warnings"]:
         typer.echo(f"  ! {w}")
 
 
 @temu.command("pull")
 def temu_pull() -> None:
-    """Log in, read every catalog SKU's stock from the restock report, save it."""
+    """Read the sheet, log in to my168, pull stock and Temu orders, save them."""
     from pfa_tools.tools.temu_management import service
 
     def progress(stage: str, done: int = 0, total: int = 0) -> None:
         typer.echo(f"  {stage} {done}/{total}" if total else f"  {stage}")
 
     out = service.pull(progress)
-    typer.echo(f"saved pull {out['pull']}: {out['found']}/{out['skus']} SKUs found")
+    typer.echo(f"saved pull {out['pull']}: {out['stock_rows']} stock rows, {out['orders']} orders "
+               f"({out['details_read']} read in detail), {out['requests']} requests")
     temu_show()
 
 

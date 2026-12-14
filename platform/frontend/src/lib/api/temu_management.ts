@@ -1,18 +1,16 @@
-import { i18n } from '$lib/i18n.svelte';
 import { download, query, request } from './http';
 
 export type Region = 'NJ' | 'CA';
-export type Status = 'purchase' | 'transfer' | 'to_retail' | 'incoming' | 'ok' | 'inactive' | 'missing';
+export type Window = '7' | '30';
+export type Status = 'purchase' | 'transfer' | 'to_retail' | 'ok' | 'inactive' | 'missing';
 
 export interface Cell {
-	retail_on_hand: number;
-	retail_booking_incoming: number;
-	retail_transfer_incoming: number;
-	retail_incoming: number;
-	wholesale_on_hand: number;
-	wholesale_incoming: number;
+	retail_available: number;
+	wait_receive: number;
+	outbounding: number;
+	abnormal: number;
+	wholesale_available: number;
 	wholesale_locked: number;
-	wholesale_locked_expected: number;
 }
 
 export interface Action {
@@ -32,12 +30,13 @@ export interface SkuRow {
 	brand: string;
 	batch: number | null;
 	retail_skus: string[];
+	case_rate: number | null;
 	found: boolean;
 	warehouses: Record<string, Cell>;
 	regions: Record<Region, Cell> | null;
-	sales: { sale_7: number; sale_30: number; avg_7: number; avg_30: number; case_rate: number | null } | null;
-	daily: number;
-	cover_days: number | null;
+	sales: Record<Window, Record<Region, number>>;
+	daily: Record<Region, number>;
+	cover_days: Record<Region, number | null>;
 	listings: number[];
 	alive_listings: number;
 	status: Status;
@@ -50,7 +49,8 @@ export interface Capacity {
 }
 
 export interface Listing {
-	listing_no: number;
+	id: number;
+	listing_no: number | null;
 	temu_sku_id: string;
 	name: string;
 	item_no: string;
@@ -60,6 +60,7 @@ export interface Listing {
 	type: string;
 	components: { sku: string; units: number }[];
 	warning: string;
+	in_sheet: boolean;
 	length_in: number | null;
 	width_in: number | null;
 	height_in: number | null;
@@ -70,30 +71,74 @@ export interface Listing {
 	updated_at: string | null;
 	capacity: Record<Region, Capacity>;
 	weight_total_lb: number | null;
+	sold: Record<Window, number>;
 }
 
 export interface PullInfo {
 	id: number;
 	pulled_at: string;
 	requests: number;
-	skus: number;
-	found: number;
+	stock_rows: number;
+	orders: number;
+	warnings: string[];
+}
+
+export interface SyncInfo {
+	at: string;
+	products: number;
+	listings: number;
+	added: number;
+	removed: number;
 	warnings: string[];
 }
 
 export interface Result {
 	pull: PullInfo | null;
+	sync: SyncInfo | null;
 	warehouses: string[];
 	regions: Region[];
 	skus: SkuRow[];
 	listings: Listing[];
 	counts: Partial<Record<Status, number>>;
+	orders_counted: number;
+	unknown_listings: { temu_sku_id: string; name: string; sold_30: number }[];
+	unknown_items: Record<string, number>;
 	settings: Record<string, unknown>;
+}
+
+export interface OrderItem {
+	id: string;
+	product_number: string;
+	product_name: string;
+	quantity: number;
+}
+
+export interface OrderLine {
+	id: string;
+	shop_sku: string;
+	shop_name: string;
+	product_number: string;
+	quantity: number;
+	items: OrderItem[];
+}
+
+export interface Order {
+	id: string;
+	number: string;
+	shop: string;
+	platform: string;
+	warehouse: string;
+	status: number | null;
+	status_name: string;
+	created_at: string | null;
+	confirmed_at: string | null;
+	delivered_at: string | null;
+	lines: OrderLine[];
 }
 
 export interface Edit {
 	id: number;
-	listing_no: number;
+	listing_id: number;
 	at: string;
 	field: string;
 	old: string | null;
@@ -118,18 +163,11 @@ export interface SettingField {
 }
 
 export interface Meta {
-	logged_in: boolean;
+	my168_logged_in: boolean;
 	running: Job | null;
 	db_path: string;
+	sheet_url: string;
 	settings_groups: { group: string; fields: SettingField[] }[];
-}
-
-export interface ImportResult {
-	products: number;
-	listings: number;
-	new_listings: number;
-	updated_listings: number;
-	warnings: string[];
 }
 
 export type Settings = Record<string, unknown>;
@@ -143,20 +181,12 @@ export const api = {
 	meta: () => request<Meta>('GET', `${BASE}/meta`),
 	pulls: () => request<PullInfo[]>('GET', `${BASE}/pulls`),
 	result: (pull?: number | null) => request<Result>('GET', `${BASE}/result${query({ pull })}`),
+	orders: (days: number) => request<Order[]>('GET', `${BASE}/orders${query({ days })}`),
+	sync: () => request<SyncInfo>('POST', `${BASE}/sync`),
 	fetch: () => request<Job>('POST', `${BASE}/fetch`),
 	job: (id: string) => request<Job>('GET', `${BASE}/jobs/${id}`),
-	editListing: (no: number, changes: ListingChanges) => request<Listing>('PATCH', `${BASE}/listings/${no}`, changes),
-	listingEdits: (no: number) => request<Edit[]>('GET', `${BASE}/listings/${no}/edits`),
-	async importWorkbook(file: File): Promise<ImportResult> {
-		const res = await fetch(`${BASE}/import`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/octet-stream', 'X-Lang': i18n.lang },
-			body: file
-		});
-		const json = await res.json().catch(() => null);
-		if (!res.ok) throw new Error(typeof json?.detail === 'string' ? json.detail : `HTTP ${res.status}`);
-		return json as ImportResult;
-	},
+	editListing: (id: number, changes: ListingChanges) => request<Listing>('PATCH', `${BASE}/listings/${id}`, changes),
+	listingEdits: (id: number) => request<Edit[]>('GET', `${BASE}/listings/${id}/edits`),
 	settings: () => request<{ current: Settings; defaults: Settings }>('GET', `${BASE}/settings`),
 	saveSettings: (s: Settings) => request<{ current: Settings; defaults: Settings }>('PUT', `${BASE}/settings`, s),
 	resetSettings: () => request<{ current: Settings; defaults: Settings }>('POST', `${BASE}/settings/reset`),

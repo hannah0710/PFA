@@ -1,12 +1,19 @@
 """The tool's data store: one SQLite file, ~/.pfa-tools/temu_management/temu.db.
 
-- `products`, `listings`: the catalog, from the imported workbook. Re-importing
-  updates what the workbook says and never touches what people entered on the
-  listings page (dimensions, weight, alive, note).
-- `listing_edits`: every change made on the listings page — field, old and new
-  value, when — so earlier values can always be looked up.
-- `pulls`, `stock`, `sales`: every stock pull, kept (not overwritten), so the
-  stock on any earlier day can be read back.
+Catalog (from the Google Sheet, see sheet.py):
+- `products`: the SKUs. `in_sheet` = 0 once a sync no longer finds one.
+- `listings`: one row per listing, with what people enter on the listings page
+  (size, weight, live, note). A sheet row is matched to a stored listing by
+  Temu SKU ID, then by name + ITEM NO., then by `#` — so reordering or
+  inserting rows in the sheet keeps each listing's entries with it. Listings
+  gone from the sheet stay, with `in_sheet` = 0.
+- `listing_edits`: every change made on the listings page.
+- `syncs`: each sheet read.
+
+my168 (see source.py):
+- `pulls` + `stock`: each stock pull, every retail SKU my168 lists, kept.
+- `orders`, `order_lines`, `order_items`: Temu orders, kept and updated in
+  place — the sales history the suggestions are computed from.
 """
 
 import json
@@ -21,18 +28,22 @@ from pfa_tools.core.config import tool_dir
 from pfa_tools.tools.temu_management.catalog import Workbook
 
 TOOL = "temu_management"
+VERSION = 2
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS products (
     sku TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
     brand TEXT NOT NULL DEFAULT '',
     batch INTEGER,
     pack TEXT NOT NULL DEFAULT '',
-    imported_at TEXT NOT NULL
+    in_sheet INTEGER NOT NULL DEFAULT 1,
+    synced_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS listings (
-    listing_no INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    listing_no INTEGER,
     temu_sku_id TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL DEFAULT '',
     item_no TEXT NOT NULL DEFAULT '',
@@ -42,6 +53,7 @@ CREATE TABLE IF NOT EXISTS listings (
     type TEXT NOT NULL DEFAULT '',
     components TEXT NOT NULL DEFAULT '[]',
     warning TEXT NOT NULL DEFAULT '',
+    in_sheet INTEGER NOT NULL DEFAULT 1,
     length_in REAL,
     width_in REAL,
     height_in REAL,
@@ -49,53 +61,81 @@ CREATE TABLE IF NOT EXISTS listings (
     weight_oz REAL,
     alive INTEGER NOT NULL DEFAULT 1,
     note TEXT NOT NULL DEFAULT '',
-    imported_at TEXT NOT NULL,
+    synced_at TEXT NOT NULL,
     updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS listing_edits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    listing_no INTEGER NOT NULL,
+    listing_id INTEGER NOT NULL,
     at TEXT NOT NULL,
     field TEXT NOT NULL,
     old TEXT,
     new TEXT
 );
-CREATE INDEX IF NOT EXISTS listing_edits_no ON listing_edits (listing_no, at);
+CREATE INDEX IF NOT EXISTS listing_edits_listing ON listing_edits (listing_id, at);
+CREATE TABLE IF NOT EXISTS syncs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    products INTEGER NOT NULL,
+    listings INTEGER NOT NULL,
+    added INTEGER NOT NULL,
+    removed INTEGER NOT NULL,
+    warnings TEXT NOT NULL DEFAULT '[]'
+);
 CREATE TABLE IF NOT EXISTS pulls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     pulled_at TEXT NOT NULL,
     requests INTEGER NOT NULL DEFAULT 0,
-    skus INTEGER NOT NULL DEFAULT 0,
-    found INTEGER NOT NULL DEFAULT 0,
+    stock_rows INTEGER NOT NULL DEFAULT 0,
+    orders INTEGER NOT NULL DEFAULT 0,
     warnings TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS stock (
     pull_id INTEGER NOT NULL REFERENCES pulls(id),
-    sku TEXT NOT NULL,
     retail_sku TEXT NOT NULL,
     warehouse TEXT NOT NULL,
-    retail_on_hand REAL NOT NULL DEFAULT 0,
-    retail_booking_incoming REAL NOT NULL DEFAULT 0,
-    retail_transfer_incoming REAL NOT NULL DEFAULT 0,
-    wholesale_on_hand REAL NOT NULL DEFAULT 0,
-    wholesale_incoming REAL NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    retail_available REAL NOT NULL DEFAULT 0,
+    wait_receive REAL NOT NULL DEFAULT 0,
+    outbounding REAL NOT NULL DEFAULT 0,
+    abnormal REAL NOT NULL DEFAULT 0,
+    wholesale_available REAL NOT NULL DEFAULT 0,
     wholesale_locked REAL NOT NULL DEFAULT 0,
-    wholesale_locked_expected REAL NOT NULL DEFAULT 0,
+    case_rate INTEGER,
     PRIMARY KEY (pull_id, retail_sku, warehouse)
 );
-CREATE INDEX IF NOT EXISTS stock_sku ON stock (sku, pull_id);
-CREATE TABLE IF NOT EXISTS sales (
-    pull_id INTEGER NOT NULL REFERENCES pulls(id),
-    sku TEXT NOT NULL,
-    retail_sku TEXT NOT NULL,
-    product_name TEXT NOT NULL DEFAULT '',
-    case_rate INTEGER,
-    sale_7 REAL NOT NULL DEFAULT 0,
-    sale_30 REAL NOT NULL DEFAULT 0,
-    avg_7 REAL NOT NULL DEFAULT 0,
-    avg_30 REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (pull_id, retail_sku)
+CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY,
+    number TEXT NOT NULL,
+    shop TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    warehouse TEXT NOT NULL DEFAULT '',
+    status INTEGER,
+    status_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT,
+    confirmed_at TEXT,
+    delivered_at TEXT,
+    detail_read INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS orders_created ON orders (created_at);
+CREATE TABLE IF NOT EXISTS order_lines (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES orders(id),
+    shop_sku TEXT NOT NULL DEFAULT '',
+    shop_name TEXT NOT NULL DEFAULT '',
+    product_number TEXT NOT NULL DEFAULT '',
+    quantity REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS order_lines_order ON order_lines (order_id);
+CREATE TABLE IF NOT EXISTS order_items (
+    id TEXT PRIMARY KEY,
+    line_id TEXT NOT NULL REFERENCES order_lines(id),
+    product_number TEXT NOT NULL DEFAULT '',
+    product_name TEXT NOT NULL DEFAULT '',
+    quantity REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS order_items_line ON order_items (line_id);
 """
 
 #: Fields the listings page may change, and their types.
@@ -105,8 +145,7 @@ EDITABLE = {
 }
 
 STOCK_FIELDS = (
-    "retail_on_hand", "retail_booking_incoming", "retail_transfer_incoming",
-    "wholesale_on_hand", "wholesale_incoming", "wholesale_locked", "wholesale_locked_expected",
+    "retail_available", "wait_receive", "outbounding", "abnormal", "wholesale_available", "wholesale_locked",
 )
 
 _lock = threading.Lock()
@@ -116,15 +155,52 @@ def path() -> Path:
     return tool_dir(TOOL) / "temu.db"
 
 
+def _migrate(db: sqlite3.Connection) -> None:
+    """Version 1 (Excel import, biz.pfa.com stock) → 2. Listings keep their
+    entries (id = the old `#`, so their edit log still points at them); the
+    old stock pulls came from another report and are dropped."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    version = 0
+    if "meta" in tables:
+        row = db.execute("SELECT value FROM meta WHERE key='version'").fetchone()
+        version = int(row[0]) if row else 0
+    if version >= VERSION:
+        return
+    if "listings" in tables and "imported_at" in {r[1] for r in db.execute("PRAGMA table_info(listings)")}:
+        db.execute("ALTER TABLE listings RENAME TO listings_v1")
+        if "listing_edits" in tables:
+            db.execute("ALTER TABLE listing_edits RENAME TO listing_edits_v1")
+        if "products" in tables:
+            db.execute("ALTER TABLE products RENAME TO products_v1")
+        for t in ("stock", "sales", "pulls"):
+            if t in tables:
+                db.execute(f"DROP TABLE {t}")
+        db.executescript(SCHEMA)
+        db.execute(
+            """INSERT INTO listings (id, listing_no, temu_sku_id, name, item_no, batch, brand, pack, type, components,
+                                     warning, length_in, width_in, height_in, weight_lb, weight_oz, alive, note,
+                                     synced_at, updated_at)
+               SELECT listing_no, listing_no, temu_sku_id, name, item_no, batch, brand, pack, type, components, warning,
+                      length_in, width_in, height_in, weight_lb, weight_oz, alive, note, imported_at, updated_at
+               FROM listings_v1""")
+        db.execute("""INSERT INTO listing_edits (listing_id, at, field, old, new)
+                      SELECT listing_no, at, field, old, new FROM listing_edits_v1 ORDER BY id""")
+        db.execute("""INSERT INTO products (sku, name, brand, batch, pack, synced_at)
+                      SELECT sku, name, brand, batch, pack, imported_at FROM products_v1""")
+        for t in ("listings_v1", "listing_edits_v1", "products_v1"):
+            db.execute(f"DROP TABLE {t}")
+    db.executescript(SCHEMA)
+    db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)", (str(VERSION),))
+
+
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     """One connection per call, a transaction around it; writes are serialized."""
     with _lock:
         conn = sqlite3.connect(path())
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
         try:
-            conn.executescript(SCHEMA)
+            _migrate(conn)
             yield conn
             conn.commit()
         except BaseException:
@@ -141,62 +217,95 @@ def now() -> str:
 # --- catalog ------------------------------------------------------------------------
 
 
-def import_workbook(wb: Workbook) -> dict:
-    """Upsert the workbook's products and listings. People's entries stay."""
+def _match(existing: list[dict], used: set[int], l) -> Optional[int]:
+    """The stored listing a sheet row is: same Temu SKU ID, else same name and
+    ITEM NO., else same `#` with the same name or no name stored."""
+    def free(rows):
+        return next((r["id"] for r in rows if r["id"] not in used), None)
+
+    if l.temu_sku_id:
+        hit = free([r for r in existing if r["temu_sku_id"] == l.temu_sku_id])
+        if hit:
+            return hit
+    hit = free([r for r in existing if r["name"] == l.name and r["item_no"] == l.item_no])
+    if hit:
+        return hit
+    return free([r for r in existing if r["listing_no"] == l.listing_no and not r["temu_sku_id"]
+                 and (r["item_no"] == l.item_no)])
+
+
+def sync_catalog(wb: Workbook, warnings: Optional[list[str]] = None) -> dict:
+    """Make the stored catalog what the sheet says. People's entries stay."""
     at = now()
     with connect() as db:
-        before = {r[0] for r in db.execute("SELECT listing_no FROM listings")}
+        db.execute("UPDATE products SET in_sheet = 0")
         for p in wb.products:
             db.execute(
-                """INSERT INTO products (sku, name, brand, batch, pack, imported_at) VALUES (?,?,?,?,?,?)
-                   ON CONFLICT(sku) DO UPDATE SET
-                     name = CASE WHEN excluded.name != '' THEN excluded.name ELSE products.name END,
-                     brand = CASE WHEN excluded.brand != '' THEN excluded.brand ELSE products.brand END,
-                     batch = COALESCE(excluded.batch, products.batch),
-                     pack = CASE WHEN excluded.pack != '' THEN excluded.pack ELSE products.pack END,
-                     imported_at = excluded.imported_at""",
+                """INSERT INTO products (sku, name, brand, batch, pack, in_sheet, synced_at) VALUES (?,?,?,?,?,1,?)
+                   ON CONFLICT(sku) DO UPDATE SET name = excluded.name, brand = excluded.brand,
+                     batch = excluded.batch, pack = excluded.pack, in_sheet = 1, synced_at = excluded.synced_at""",
                 (p.sku, p.name, p.brand, p.batch, p.pack, at),
             )
+        existing = [dict(r) for r in db.execute("SELECT id, listing_no, temu_sku_id, name, item_no, in_sheet FROM listings")]
+        was_in = {r["id"] for r in existing if r["in_sheet"]}
+        used: set[int] = set()
+        added = 0
         for l in wb.listings:
             comps = json.dumps([{"sku": c.sku, "units": c.units} for c in l.components])
-            db.execute(
-                """INSERT INTO listings (listing_no, temu_sku_id, name, item_no, batch, brand, pack, type,
-                                         components, warning, imported_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(listing_no) DO UPDATE SET
-                     temu_sku_id = excluded.temu_sku_id, name = excluded.name, item_no = excluded.item_no,
-                     batch = excluded.batch, brand = excluded.brand, pack = excluded.pack, type = excluded.type,
-                     components = excluded.components, warning = excluded.warning,
-                     imported_at = excluded.imported_at""",
-                (l.listing_no, l.temu_sku_id, l.name, l.item_no, l.batch, l.brand, l.pack, l.type,
-                 comps, l.warning, at),
-            )
-    new = {l.listing_no for l in wb.listings}
-    return {
-        "products": len(wb.products),
-        "listings": len(wb.listings),
-        "new_listings": len(new - before),
-        "updated_listings": len(new & before),
-        "warnings": [f"#{l.listing_no} {l.name}: {l.warning}" for l in wb.listings if l.warning],
-    }
+            values = (l.listing_no, l.temu_sku_id, l.name, l.item_no, l.batch, l.brand, l.pack, l.type, comps, l.warning, at)
+            hit = _match(existing, used, l)
+            if hit is None:
+                cur = db.execute(
+                    """INSERT INTO listings (listing_no, temu_sku_id, name, item_no, batch, brand, pack, type,
+                                             components, warning, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)""", values)
+                used.add(int(cur.lastrowid))
+                added += 1
+            else:
+                used.add(hit)
+                db.execute(
+                    """UPDATE listings SET listing_no=?, temu_sku_id=?, name=?, item_no=?, batch=?, brand=?, pack=?,
+                         type=?, components=?, warning=?, synced_at=?, in_sheet=1 WHERE id=?""", (*values, hit))
+        gone = [i for i in (r["id"] for r in existing) if i not in used]
+        if gone:
+            db.execute(f"UPDATE listings SET in_sheet = 0 WHERE id IN ({','.join('?' * len(gone))})", gone)
+        removed = len([i for i in gone if i in was_in])
+        warn = (warnings or []) + [f"#{l.listing_no} {l.name}: {l.warning}" for l in wb.listings if l.warning]
+        db.execute("INSERT INTO syncs (at, products, listings, added, removed, warnings) VALUES (?,?,?,?,?,?)",
+                   (at, len(wb.products), len(wb.listings), added, removed, json.dumps(warn, ensure_ascii=False)))
+    return {"at": at, "products": len(wb.products), "listings": len(wb.listings), "added": added,
+            "removed": removed, "warnings": warn}
 
 
-def products() -> list[dict]:
+def last_sync() -> Optional[dict]:
     with connect() as db:
-        return [dict(r) for r in db.execute("SELECT * FROM products ORDER BY COALESCE(batch, 99), rowid")]
+        row = db.execute("SELECT * FROM syncs ORDER BY id DESC LIMIT 1").fetchone()
+    if row is None:
+        return None
+    out = dict(row)
+    out["warnings"] = json.loads(out["warnings"] or "[]")
+    return out
 
 
-def listings() -> list[dict]:
+def products(include_removed: bool = False) -> list[dict]:
     with connect() as db:
-        rows = [dict(r) for r in db.execute("SELECT * FROM listings ORDER BY listing_no")]
+        where = "" if include_removed else "WHERE in_sheet = 1"
+        return [dict(r) for r in db.execute(f"SELECT * FROM products {where} ORDER BY COALESCE(batch, 99), rowid")]
+
+
+def listings(include_removed: bool = True) -> list[dict]:
+    with connect() as db:
+        where = "" if include_removed else "WHERE in_sheet = 1"
+        rows = [dict(r) for r in db.execute(
+            f"SELECT * FROM listings {where} ORDER BY in_sheet DESC, listing_no, id")]
     for r in rows:
         r["components"] = json.loads(r["components"] or "[]")
         r["alive"] = bool(r["alive"])
+        r["in_sheet"] = bool(r["in_sheet"])
     return rows
 
 
-def listing(listing_no: int) -> Optional[dict]:
-    return next((l for l in listings() if l["listing_no"] == listing_no), None)
+def listing(listing_id: int) -> Optional[dict]:
+    return next((l for l in listings() if l["id"] == listing_id), None)
 
 
 def _coerce(field: str, value):
@@ -213,7 +322,7 @@ def _coerce(field: str, value):
     return str(value).strip()
 
 
-def update_listing(listing_no: int, changes: dict) -> dict:
+def update_listing(listing_id: int, changes: dict) -> dict:
     """Apply the page's edits; each changed field is logged in listing_edits."""
     unknown = set(changes) - set(EDITABLE)
     if unknown:
@@ -221,54 +330,45 @@ def update_listing(listing_no: int, changes: dict) -> dict:
     values = {k: _coerce(k, v) for k, v in changes.items()}
     at = now()
     with connect() as db:
-        row = db.execute("SELECT * FROM listings WHERE listing_no = ?", (listing_no,)).fetchone()
+        row = db.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
         if row is None:
-            raise KeyError(listing_no)
+            raise KeyError(listing_id)
         changed = {k: v for k, v in values.items() if row[k] != v}
         for k, v in changed.items():
             db.execute(
-                "INSERT INTO listing_edits (listing_no, at, field, old, new) VALUES (?,?,?,?,?)",
-                (listing_no, at, k, None if row[k] is None else str(row[k]), None if v is None else str(v)),
+                "INSERT INTO listing_edits (listing_id, at, field, old, new) VALUES (?,?,?,?,?)",
+                (listing_id, at, k, None if row[k] is None else str(row[k]), None if v is None else str(v)),
             )
         if changed:
             sets = ", ".join(f"{k} = ?" for k in changed)
-            db.execute(f"UPDATE listings SET {sets}, updated_at = ? WHERE listing_no = ?",
-                       (*changed.values(), at, listing_no))
-    return listing(listing_no)  # type: ignore[return-value]
+            db.execute(f"UPDATE listings SET {sets}, updated_at = ? WHERE id = ?", (*changed.values(), at, listing_id))
+    return listing(listing_id)  # type: ignore[return-value]
 
 
-def edits(listing_no: Optional[int] = None, limit: int = 500) -> list[dict]:
+def edits(listing_id: Optional[int] = None, limit: int = 500) -> list[dict]:
     with connect() as db:
-        if listing_no is None:
+        if listing_id is None:
             rows = db.execute("SELECT * FROM listing_edits ORDER BY id DESC LIMIT ?", (limit,))
         else:
-            rows = db.execute("SELECT * FROM listing_edits WHERE listing_no = ? ORDER BY id DESC LIMIT ?",
-                              (listing_no, limit))
+            rows = db.execute("SELECT * FROM listing_edits WHERE listing_id = ? ORDER BY id DESC LIMIT ?",
+                              (listing_id, limit))
         return [dict(r) for r in rows]
 
 
-# --- stock pulls ----------------------------------------------------------------------
+# --- my168 stock pulls ------------------------------------------------------------------
 
 
-def save_pull(stock_rows: list[dict], sales_rows: list[dict], requests: int, skus: int, found: int,
-              warnings: list[str]) -> int:
+def save_pull(stock_rows: list[dict], requests: int, orders: int, warnings: list[str]) -> int:
     with connect() as db:
-        cur = db.execute(
-            "INSERT INTO pulls (pulled_at, requests, skus, found, warnings) VALUES (?,?,?,?,?)",
-            (now(), requests, skus, found, json.dumps(warnings, ensure_ascii=False)),
-        )
-        pull_id = cur.lastrowid
-        cols = ("sku", "retail_sku", "warehouse", *STOCK_FIELDS)
+        cur = db.execute("INSERT INTO pulls (pulled_at, requests, stock_rows, orders, warnings) VALUES (?,?,?,?,?)",
+                         (now(), requests, len(stock_rows), orders, json.dumps(warnings, ensure_ascii=False)))
+        pull_id = int(cur.lastrowid)
+        cols = ("retail_sku", "warehouse", "name", *STOCK_FIELDS, "case_rate")
         db.executemany(
             f"INSERT OR REPLACE INTO stock (pull_id, {', '.join(cols)}) VALUES (?{', ?' * len(cols)})",
-            [(pull_id, *(r.get(c, 0) for c in cols)) for r in stock_rows],
+            [(pull_id, *(r.get(c) for c in cols)) for r in stock_rows],
         )
-        scols = ("sku", "retail_sku", "product_name", "case_rate", "sale_7", "sale_30", "avg_7", "avg_30")
-        db.executemany(
-            f"INSERT OR REPLACE INTO sales (pull_id, {', '.join(scols)}) VALUES (?{', ?' * len(scols)})",
-            [(pull_id, *(r.get(c) for c in scols)) for r in sales_rows],
-        )
-    return int(pull_id)
+    return pull_id
 
 
 def pulls(limit: int = 60) -> list[dict]:
@@ -280,7 +380,6 @@ def pulls(limit: int = 60) -> list[dict]:
 
 
 def pull(pull_id: Optional[int] = None) -> Optional[dict]:
-    """A pull with its stock and sales rows (the latest when no id)."""
     with connect() as db:
         if pull_id is None:
             head = db.execute("SELECT * FROM pulls ORDER BY id DESC LIMIT 1").fetchone()
@@ -291,19 +390,74 @@ def pull(pull_id: Optional[int] = None) -> Optional[dict]:
         out = dict(head)
         out["warnings"] = json.loads(out["warnings"] or "[]")
         out["stock"] = [dict(r) for r in db.execute("SELECT * FROM stock WHERE pull_id = ?", (head["id"],))]
-        out["sales"] = [dict(r) for r in db.execute("SELECT * FROM sales WHERE pull_id = ?", (head["id"],))]
     return out
 
 
-def history(sku: str, limit: int = 60) -> list[dict]:
-    """One SKU's stock per pull, newest first: retail / wholesale totals per region."""
+# --- my168 orders ------------------------------------------------------------------------
+
+
+def orders_needing_detail(ids: list[str]) -> set[str]:
+    """Of these orders, the ones whose lines haven't been read yet."""
+    if not ids:
+        return set()
     with connect() as db:
-        rows = db.execute(
-            """SELECT p.id AS pull_id, p.pulled_at, s.warehouse, s.retail_sku,
-                      s.retail_on_hand, s.wholesale_on_hand, s.wholesale_incoming,
-                      s.retail_booking_incoming + s.retail_transfer_incoming AS retail_incoming
-               FROM stock s JOIN pulls p ON p.id = s.pull_id
-               WHERE s.sku = ? ORDER BY p.id DESC""",
-            (sku,),
-        ).fetchall()
-    return [dict(r) for r in rows][: limit * 4]
+        done = {r[0] for r in db.execute(
+            f"SELECT id FROM orders WHERE detail_read = 1 AND id IN ({','.join('?' * len(ids))})", ids)}
+    return set(ids) - done
+
+
+def save_orders(headers: list[dict], details: dict[str, dict]) -> None:
+    """Upsert order headers; replace the lines of every order in `details`."""
+    at = now()
+    with connect() as db:
+        for o in headers:
+            db.execute(
+                """INSERT INTO orders (id, number, shop, platform, warehouse, status, status_name, created_at,
+                                       confirmed_at, delivered_at, detail_read, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,0,?)
+                   ON CONFLICT(id) DO UPDATE SET number=excluded.number, shop=excluded.shop,
+                     platform=excluded.platform, warehouse=excluded.warehouse, status=excluded.status,
+                     status_name=excluded.status_name, created_at=excluded.created_at,
+                     confirmed_at=excluded.confirmed_at, delivered_at=excluded.delivered_at,
+                     updated_at=excluded.updated_at""",
+                (o["id"], o["number"], o["shop"], o["platform"], o["warehouse"], o["status"], o["status_name"],
+                 o["created_at"], o["confirmed_at"], o["delivered_at"], at),
+            )
+        for order_id, d in details.items():
+            old_lines = [r[0] for r in db.execute("SELECT id FROM order_lines WHERE order_id = ?", (order_id,))]
+            if old_lines:
+                db.execute(f"DELETE FROM order_items WHERE line_id IN ({','.join('?' * len(old_lines))})", old_lines)
+                db.execute("DELETE FROM order_lines WHERE order_id = ?", (order_id,))
+            for line in d["lines"]:
+                db.execute("INSERT INTO order_lines (id, order_id, shop_sku, shop_name, product_number, quantity) "
+                           "VALUES (?,?,?,?,?,?)", (line["id"], order_id, line["shop_sku"], line["shop_name"],
+                                                     line["product_number"], line["quantity"]))
+                for item in line["items"]:
+                    db.execute("INSERT OR REPLACE INTO order_items (id, line_id, product_number, product_name, quantity) "
+                               "VALUES (?,?,?,?,?)", (item["id"], line["id"], item["product_number"],
+                                                      item["product_name"], item["quantity"]))
+            # Lines of a finished order won't change: no need to read it again.
+            db.execute("UPDATE orders SET detail_read = ? WHERE id = ?", (1 if d.get("final") else 0, order_id))
+
+
+def orders(since: Optional[str] = None) -> list[dict]:
+    """Orders created on or after `since` (ISO date), newest first, each with
+    its lines and their items."""
+    with connect() as db:
+        if since:
+            heads = [dict(r) for r in db.execute(
+                "SELECT * FROM orders WHERE created_at >= ? ORDER BY created_at DESC", (since,))]
+        else:
+            heads = [dict(r) for r in db.execute("SELECT * FROM orders ORDER BY created_at DESC")]
+        lines = [dict(r) for r in db.execute("SELECT * FROM order_lines")]
+        items = [dict(r) for r in db.execute("SELECT * FROM order_items")]
+    by_line: dict[str, list[dict]] = {}
+    for it in items:
+        by_line.setdefault(it["line_id"], []).append(it)
+    by_order: dict[str, list[dict]] = {}
+    for ln in lines:
+        ln["items"] = by_line.get(ln["id"], [])
+        by_order.setdefault(ln["order_id"], []).append(ln)
+    for h in heads:
+        h["lines"] = by_order.get(h["id"], [])
+    return heads

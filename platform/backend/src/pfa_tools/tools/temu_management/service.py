@@ -1,25 +1,37 @@
-"""What the API and CLI call: pull and save, compute for the pages."""
+"""What the API and CLI call: sync the sheet, pull my168, compute for the pages."""
 
+from datetime import date, timedelta
 from typing import Optional
 
 from pfa_tools.core.i18n import tr
 from pfa_tools.tools.temu_management import settings as settings_mod
-from pfa_tools.tools.temu_management import source, store
+from pfa_tools.tools.temu_management import sheet, source, store
 from pfa_tools.tools.temu_management.compute import compute
 
 
+def sync_sheet() -> dict:
+    """Read the Google Sheet and make the stored catalog match it."""
+    s = settings_mod.load()
+    return store.sync_catalog(sheet.fetch(s.sheet_url, s.summary_gid, s.listing_gid))
+
+
 def pull(progress: Optional[source.Progress] = None) -> dict:
-    """Log in if needed, read every catalog SKU's stock, save it as a new pull."""
-    settings = settings_mod.load()
-    skus = [p["sku"] for p in store.products()]
-    raw = source.fetch(skus, settings.concurrency, progress)
-    warnings = []
-    if raw["missing"]:
-        warnings.append(tr(f"报表里找不到 {len(raw['missing'])} 个 SKU：{', '.join(raw['missing'])}",
-                           f"{len(raw['missing'])} SKUs not in the report: {', '.join(raw['missing'])}"))
-    pull_id = store.save_pull(raw["stock"], raw["sales"], raw["requests"], len(skus), raw["found"], warnings)
-    return {"pull": pull_id, "found": raw["found"], "skus": len(skus)}
+    """The whole refresh: the sheet first (no login), then my168."""
+    progress = progress or source._noop
+    s = settings_mod.load()
+    progress(tr("读取 Google 表格", "Reading the Google Sheet"))
+    synced = sync_sheet()
+    pulled = source.fetch(s.order_days, s.concurrency, progress)
+    return {"sheet": synced, **pulled}
 
 
 def result(pull_id: Optional[int] = None) -> dict:
-    return compute(store.pull(pull_id), store.products(), store.listings(), settings_mod.load())
+    s = settings_mod.load()
+    since = (date.today() - timedelta(days=31)).isoformat()
+    out = compute(store.pull(pull_id), store.products(), store.listings(), store.orders(since), s)
+    out["sync"] = store.last_sync()
+    return out
+
+
+def orders(days: int = 30) -> list[dict]:
+    return store.orders((date.today() - timedelta(days=days)).isoformat())

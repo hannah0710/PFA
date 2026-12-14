@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type ImportResult, type Settings, type SettingField } from '$lib/api/temu_management';
-	import { tm, load, loadMeta } from '$lib/temu_management/state.svelte';
+	import { api, type Settings, type SettingField } from '$lib/api/temu_management';
+	import { tm, load, loadMeta, syncSheet, stamp } from '$lib/temu_management/state.svelte';
 	import { t } from '$lib/i18n.svelte';
 
 	let current = $state<Settings>({});
@@ -9,8 +9,6 @@
 	let saved = $state<Settings>({});
 	let message = $state('');
 	let error = $state('');
-	let importing = $state(false);
-	let imported = $state<ImportResult | null>(null);
 
 	let dirty = $derived(JSON.stringify(current) !== JSON.stringify(saved));
 
@@ -35,24 +33,6 @@
 		}
 	}
 
-	async function upload(e: Event) {
-		const input = e.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!file) return;
-		error = message = '';
-		imported = null;
-		importing = true;
-		try {
-			imported = await api.importWorkbook(file);
-			await load();
-		} catch (err) {
-			error = err instanceof Error ? err.message : String(err);
-		} finally {
-			importing = false;
-			input.value = '';
-		}
-	}
-
 	const changed = (f: SettingField) => JSON.stringify(current[f.name]) !== JSON.stringify(defaults[f.name]);
 </script>
 
@@ -64,26 +44,20 @@
 {#if message}<div class="banner ok">{message}</div>{/if}
 
 <div class="card" style="margin-bottom:var(--space-3)">
-	<div class="card-kicker">{t('导入 Temu 选品表', 'Import the Temu catalog')}</div>
-	<p class="small" style="margin-top:0">
-		{t(
-			'上传 Temu选品.xlsx：Summary 页的 ITEM NO. 是要看库存的 SKU，Listing 页每一行是一个 listing（# 是编号，ITEM NO. 用 + 连接表示混装）。重新导入只更新表里的内容，已经填的尺寸、重量、在售、备注都保留。',
-			"Upload Temu选品.xlsx: the Summary sheet's ITEM NO. are the SKUs to watch; each Listing row is a listing (# numbers it; ITEM NO. joined with + is a mix set). Re-importing updates what the workbook says and keeps the size, weight, live and note already entered."
-		)}
-	</p>
-	<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={importing} onchange={upload} />
-	{#if importing}<span class="text-muted small">{t('导入中…', 'Importing…')}</span>{/if}
-	{#if imported}
-		<div class="banner ok" style="margin-top:var(--space-2)">
-			{t(
-				`已导入 ${imported.products} 个 SKU、${imported.listings} 个 listing（新增 ${imported.new_listings}，更新 ${imported.updated_listings}）。`,
-				`Imported ${imported.products} SKUs and ${imported.listings} listings (${imported.new_listings} new, ${imported.updated_listings} updated).`
-			)}
-		</div>
-		{#each imported.warnings as w}<div class="banner">{w}</div>{/each}
-	{/if}
+	<div class="card-kicker">{t('数据从哪里来', 'Where the data comes from')}</div>
+	<ul class="small" style="margin:0 0 var(--space-2);padding-left:18px">
+		<li>
+			{t('SKU 和 listing：Google 表格', 'SKUs and listings: the Google Sheet')}
+			{#if tm.meta}<a href={tm.meta.sheet_url} target="_blank" rel="noopener">{t('打开表格', 'open it')}</a>{/if}
+			{t('（只读；Summary 页的 ITEM NO. 是 SKU，Listing 页每行一个 listing）。', ' (read only; Summary ITEM NO. are the SKUs, each Listing row is a listing).')}
+			{#if tm.result?.sync}{t(`上次读取 ${stamp(tm.result.sync.at)}：${tm.result.sync.products} 个 SKU，${tm.result.sync.listings} 个 listing。`, `Last read ${stamp(tm.result.sync.at)}: ${tm.result.sync.products} SKUs, ${tm.result.sync.listings} listings.`)}{/if}
+		</li>
+		<li>{t('库存：my168.com 线上库存（NJ(Heller)、CA）。', 'Stock: my168.com online stock (NJ(Heller), CA).')}</li>
+		<li>{t('销量：my168.com 线上订单里的 Temu 订单。', 'Sales: the Temu orders in my168.com online orders.')}</li>
+	</ul>
+	<button class="btn btn-ghost" disabled={tm.syncing || tm.job?.status === 'running'} onclick={syncSheet}>{tm.syncing ? t('读取中…', 'Reading…') : t('现在读取表格', 'Read the sheet now')}</button>
 	{#if tm.meta}
-		<p class="text-muted small" style="margin-bottom:0">{t('数据库：', 'Database: ')}<span class="code">{tm.meta.db_path}</span>{t('（listing 信息、修改记录和每次拉取的库存都存在这里）', ' (listing details, their change log and every stock pull are kept here)')}</p>
+		<p class="text-muted small" style="margin-bottom:0">{t('数据库：', 'Database: ')}<span class="code">{tm.meta.db_path}</span>{t('（listing 填写的信息和修改记录、每次库存拉取、所有读到的订单都存在这里）', ' (listing entries and their change log, every stock pull and every order read are kept here)')}</p>
 	{/if}
 </div>
 
@@ -105,7 +79,7 @@
 						<input id={f.name} class="input" type="number" style="width:110px" bind:value={current[f.name]} />
 						<span class="small">{f.unit}</span>
 					{:else}
-						<input id={f.name} class="input" style="width:100%;max-width:460px" bind:value={current[f.name]} />
+						<input id={f.name} class="input" style="width:100%;max-width:620px" bind:value={current[f.name]} />
 					{/if}
 					<div class="text-muted small" style="margin-top:4px">{f.help}{t('（默认：', ' (default: ')}{String(defaults[f.name])}{t('）', ')')}</div>
 				</div>

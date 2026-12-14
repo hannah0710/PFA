@@ -12,6 +12,8 @@ export const tm = $state({
 	loading: false,
 	error: '',
 	job: null as Job | null,
+	syncing: false,
+	notice: '',
 	ready: false
 });
 
@@ -56,12 +58,35 @@ export async function load(): Promise<void> {
  * fields change, so an input the person is still typing in (another field of
  * the same row) is not re-rendered and keeps its text. */
 export function applySaved(saved: Listing, fields: (keyof Listing)[]): void {
-	const l = tm.result?.listings.find((x) => x.listing_no === saved.listing_no);
+	const l = tm.result?.listings.find((x) => x.id === saved.id);
 	if (!l) return;
 	for (const f of fields) (l as unknown as Record<string, unknown>)[f] = saved[f];
 	l.updated_at = saved.updated_at;
 	const lb = l.weight_lb, oz = l.weight_oz;
 	l.weight_total_lb = lb === null && oz === null ? null : (lb ?? 0) + (oz ?? 0) / 16;
+}
+
+/** '2026-12-14T11:20:01-05:00' → '12/14 11:20' */
+export function when(iso: string | null | undefined): string {
+	return iso ? `${iso.slice(5, 7)}/${iso.slice(8, 10)} ${iso.slice(11, 16)}` : '—';
+}
+
+/** Read the Google Sheet only (no my168 login), then reload. */
+export async function syncSheet(): Promise<void> {
+	tm.error = tm.notice = '';
+	tm.syncing = true;
+	try {
+		const s = await api.sync();
+		tm.notice = t(
+			`已读取表格：${s.products} 个 SKU，${s.listings} 个 listing（新增 ${s.added}，表格里已删 ${s.removed}）。`,
+			`Sheet read: ${s.products} SKUs, ${s.listings} listings (${s.added} new, ${s.removed} gone from the sheet).`
+		);
+		await load();
+	} catch (e) {
+		tm.error = e instanceof Error ? e.message : String(e);
+	} finally {
+		tm.syncing = false;
+	}
 }
 
 export async function startFetch(): Promise<void> {
@@ -103,10 +128,9 @@ export function statusLabel(s: Status): string {
 		purchase: t('需采购', 'Purchase'),
 		transfer: t('需调拨', 'Transfer'),
 		to_retail: t('批发转电商', 'Wholesale → retail'),
-		incoming: t('等在途', 'Wait for incoming'),
 		ok: t('够用', 'OK'),
 		inactive: t('listing 已下架', 'Listings not live'),
-		missing: t('报表无此 SKU', 'Not in report')
+		missing: t('my168 无此 SKU', 'Not on my168')
 	}[s];
 }
 
@@ -115,7 +139,6 @@ export function statusTag(s: Status): string {
 		purchase: 'tag-red',
 		transfer: 'tag-amber',
 		to_retail: 'tag-amber',
-		incoming: 'tag-accent',
 		ok: 'tag-green',
 		inactive: 'tag-neutral',
 		missing: 'tag-neutral'

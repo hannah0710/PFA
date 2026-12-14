@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from pfa_tools.core.config import tool_dir
 from pfa_tools.core.i18n import tr
 
-GROUPS_EN = {"补货": "Replenishment", "拉数": "Pulling"}
+GROUPS_EN = {"数据来源": "Data sources", "补货": "Replenishment", "拉数": "Pulling"}
 
 
 def _f(default, label: str, help: str, group: str, ge=None, le=None, unit: str = "", en: tuple[str, str] = ("", "")):
@@ -18,10 +18,29 @@ def _f(default, label: str, help: str, group: str, ge=None, le=None, unit: str =
     })
 
 
+SHEET_URL = "https://docs.google.com/spreadsheets/d/1I2cXKnXZo1RkzgjK9Mp_Kle897u-Xkv7Kif2pUHvM1c/edit"
+
+
 class Settings(BaseModel):
+    sheet_url: str = _f(
+        SHEET_URL, "Temu 选品表（Google Sheet）", "SKU 和 listing 从这张表读取，只读。表格需设为“知道链接的任何人可查看”。", "数据来源",
+        en=("Temu catalog (Google Sheet)", "SKUs and listings are read from this sheet, read only. It must be shared 'anyone with the link can view'."),
+    )
+    summary_gid: str = _f(
+        "0", "Summary 标签页 gid", "SKU 所在的标签页：打开该页时网址里 #gid= 后面的数字。", "数据来源",
+        en=("Summary tab gid", "The tab with the SKUs: the number after #gid= in its URL."),
+    )
+    listing_gid: str = _f(
+        "1289497084", "Listing 标签页 gid", "listing 所在的标签页：打开该页时网址里 #gid= 后面的数字。", "数据来源",
+        en=("Listing tab gid", "The tab with the listings: the number after #gid= in its URL."),
+    )
+    order_days: int = _f(
+        45, "读取最近几天的 my168 订单", "每次拉取读这么多天内创建的订单（已读过且已发货的订单不再重读）。", "数据来源", 7, 365, "天",
+        en=("my168 orders to read", "Each pull reads orders created within this many days (orders already read and shipped are not re-read)."),
+    )
     demand_window: int = _f(
-        30, "按几天的日均销量算", "7 或 30：用报表里近 7 天还是近 30 天的日均销量估算每天要发多少件。", "补货", 7, 30, "天",
-        en=("Sales window for demand", "7 or 30: estimate daily demand from the report's 7-day or 30-day daily average."),
+        30, "按几天的销量算", "7 或 30：用 my168 上近 7 天还是近 30 天的 Temu 订单，按发货仓分别算每天要发多少件。", "补货", 7, 30, "天",
+        en=("Sales window for demand", "7 or 30: daily demand per shipping warehouse from the last 7 or 30 days of Temu orders on my168."),
     )
     target_days: int = _f(
         30, "电商库存目标天数", "每个区域的电商（零售）库存 + 在途补到够卖这么多天。", "补货", 1, 180, "天",
@@ -30,10 +49,6 @@ class Settings(BaseModel):
     low_days: int = _f(
         14, "低于几天就要补", "电商库存 + 在途不够卖这么多天时，提示补货或调拨。", "补货", 0, 180, "天",
         en=("Replenish below", "When retail stock plus incoming covers fewer days than this, suggest replenishing or a transfer."),
-    )
-    nj_share: int = _f(
-        50, "NJ 发货占比", "Temu 订单有多少从 NJ 发（其余从 CA 发），用来把总销量分到两个区域。", "补货", 0, 100, "%",
-        en=("NJ share of shipments", "How much of the Temu demand ships from NJ (the rest from CA); splits total sales between the regions."),
     )
     min_retail_pcs: int = _f(
         0, "每个区域最少电商库存", "在售 listing 用到的 SKU，每个区域电商库存至少留这么多件（没有销量时也提示）。0 = 只按销量算。", "补货", 0, 100000, "件",
@@ -55,9 +70,13 @@ class Settings(BaseModel):
             raise ValueError(tr("只能是 7 或 30", "Must be 7 or 30"))
         return value
 
-    @property
-    def shares(self) -> dict[str, float]:
-        return {"NJ": self.nj_share / 100, "CA": 1 - self.nj_share / 100}
+    @field_validator("summary_gid", "listing_gid")
+    @classmethod
+    def _gid(cls, value: str) -> str:
+        value = str(value).strip()
+        if not value.isdigit():
+            raise ValueError(tr("gid 应该是数字", "A gid is a number"))
+        return value
 
 
 def fields_by_group() -> list[tuple[str, list[tuple[str, dict]]]]:

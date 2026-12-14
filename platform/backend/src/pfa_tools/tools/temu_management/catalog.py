@@ -1,4 +1,4 @@
-"""Reading the Temu selection workbook (Temu选品.xlsx).
+"""Reading the Temu selection sheet (Google Sheet "Temu选品", see sheet.py).
 
 - **Summary**: one row per product; `ITEM NO.` is the wholesale (ERP) number,
   the same as the restock report's per-warehouse `number`. The retail SKU the
@@ -8,15 +8,13 @@
   (a mix set), each optionally `*n`.
 
 Headers are matched by name (trimmed, any case), not by column position.
+Cells come in as text (a CSV export) or numbers; both are read.
 """
 
-import io
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Optional
-
-import openpyxl
+from typing import Optional, Sequence
 
 
 @dataclass
@@ -63,10 +61,10 @@ def _norm(text) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip().lower()
 
 
-def _header(ws, wanted: dict[str, tuple[str, ...]]) -> tuple[int, dict[str, int]]:
-    """(header row number, {key: column index}) — the first row within the
-    top 10 that has every key's header."""
-    for row_no, row in enumerate(ws.iter_rows(min_row=1, max_row=10, values_only=True), start=1):
+def _header(rows: Sequence[Sequence], wanted: dict[str, tuple[str, ...]], title: str) -> tuple[int, dict[str, int]]:
+    """(index of the header row, {key: column index}) — the first row within
+    the top 10 that has the SKU column and at least one other."""
+    for row_no, row in enumerate(rows[:10]):
         names = [_norm(v) for v in row]
         cols: dict[str, int] = {}
         for key, options in wanted.items():
@@ -76,7 +74,7 @@ def _header(ws, wanted: dict[str, tuple[str, ...]]) -> tuple[int, dict[str, int]
                     break
         if "sku" in cols and len(cols) >= 2:
             return row_no, cols
-    raise CatalogError(f"{ws.title}: header row not found")
+    raise CatalogError(f"{title}: header row not found")
 
 
 def _text(value) -> str:
@@ -89,7 +87,7 @@ def _text(value) -> str:
 
 def _int(value) -> Optional[int]:
     try:
-        f = float(value)
+        f = float(str(value).replace(",", "").strip())
     except (TypeError, ValueError):
         return None
     return int(f) if math.isfinite(f) else None
@@ -151,20 +149,12 @@ LISTING_COLS = {
 }
 
 
-def read(data: bytes) -> Workbook:
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
-    except Exception as exc:  # not an xlsx
-        raise CatalogError(f"not an Excel workbook: {exc}") from exc
-    sheets = {_norm(ws.title): ws for ws in wb.worksheets}
-    if "summary" not in sheets or "listing" not in sheets:
-        raise CatalogError("the workbook needs a 'Summary' and a 'Listing' sheet")
-
+def parse(summary: Sequence[Sequence], listing: Sequence[Sequence]) -> Workbook:
+    """The Summary and Listing tabs, each as a list of rows."""
     products: list[Product] = []
     seen: set[str] = set()
-    ws = sheets["summary"]
-    head, cols = _header(ws, SUMMARY_COLS)
-    for row in ws.iter_rows(min_row=head + 1, values_only=True):
+    head, cols = _header(summary, SUMMARY_COLS, "Summary")
+    for row in summary[head + 1:]:
         sku = _text(_cell(row, cols, "sku")).upper()
         if not sku or sku in seen or sku.startswith("#"):
             continue
@@ -175,11 +165,10 @@ def read(data: bytes) -> Workbook:
         ))
 
     listings: list[Listing] = []
-    ws = sheets["listing"]
-    head, cols = _header(ws, LISTING_COLS)
+    head, cols = _header(listing, LISTING_COLS, "Listing")
     last_batch: Optional[int] = None
     numbers: set[int] = set()
-    for row in ws.iter_rows(min_row=head + 1, values_only=True):
+    for row in listing[head + 1:]:
         name = _text(_cell(row, cols, "name"))
         item_no = _text(_cell(row, cols, "sku"))
         if not name and not item_no:
@@ -202,4 +191,6 @@ def read(data: bytes) -> Workbook:
             if c.sku not in seen:
                 seen.add(c.sku)
                 products.append(Product(sku=c.sku, brand=_text(_cell(row, cols, "brand"))))
+    if not products and not listings:
+        raise CatalogError("the sheet has no SKUs and no listings")
     return Workbook(products, listings)

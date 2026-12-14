@@ -3,31 +3,30 @@
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import Response
 from pydantic import ValidationError
 
 from pfa_tools.core import jobs
 from pfa_tools.core.i18n import field, tr
-from pfa_tools.integrations.pfa.auth import tokens
-from pfa_tools.tools.temu_management import catalog, export, service, store
+from pfa_tools.integrations.my168.auth import sessions
+from pfa_tools.tools.temu_management import catalog, export, service, sheet, store
 from pfa_tools.tools.temu_management import settings as settings_mod
 from pfa_tools.tools.temu_management.settings import Settings
 
 router = APIRouter(prefix="/api/temu_management", tags=["temu_management"])
 TOOL = "temu_management"
 
-#: An imported workbook is a few hundred KB; refuse anything absurd.
-MAX_UPLOAD = 30 * 1024 * 1024
-
 
 @router.get("/meta")
 def meta() -> dict:
     running = jobs.running(TOOL)
+    s = settings_mod.load()
     return {
-        "logged_in": tokens.logged_in,
+        "my168_logged_in": sessions.logged_in,
         "running": running.as_dict() if running else None,
         "db_path": str(store.path()),
+        "sheet_url": s.sheet_url,
         "settings_groups": [
             {"group": field(fields[0][1])["group"], "fields": [{"name": n, **field(meta)} for n, meta in fields]}
             for _, fields in settings_mod.fields_by_group()
@@ -47,14 +46,25 @@ def list_pulls() -> list[dict]:
     return store.pulls()
 
 
+@router.get("/orders")
+def list_orders(days: int = 30) -> list[dict]:
+    return service.orders(max(1, min(days, 365)))
+
+
+@router.post("/sync")
+def sync_sheet() -> dict:
+    """Read the Google Sheet now (no my168 login)."""
+    try:
+        return service.sync_sheet()
+    except (sheet.SheetError, catalog.CatalogError) as exc:
+        raise HTTPException(400, str(exc))
+
+
 @router.post("/fetch")
 def fetch() -> dict:
     if jobs.running(TOOL):
         return jobs.running(TOOL).as_dict()  # type: ignore[union-attr]
-    if not store.products():
-        raise HTTPException(400, tr("还没有导入 Temu 选品表，请先在“设置”里导入。",
-                                    "No Temu catalog yet; import the workbook under Settings first."))
-    return jobs.start(TOOL, tr("拉取 Temu SKU 库存", "Pull Temu SKU stock"), lambda j: service.pull(j.progress)).as_dict()
+    return jobs.start(TOOL, tr("刷新 Temu 数据", "Refresh Temu data"), lambda j: service.pull(j.progress)).as_dict()
 
 
 @router.get("/jobs/{job_id}")
@@ -65,44 +75,24 @@ def job_status(job_id: str) -> dict:
     return job.as_dict()
 
 
-@router.post("/import")
-async def import_catalog(request: Request) -> dict:
-    """The workbook's bytes as the request body (no multipart needed)."""
-    data = await request.body()
-    if not data:
-        raise HTTPException(400, tr("没有收到文件", "No file received"))
-    if len(data) > MAX_UPLOAD:
-        raise HTTPException(413, tr("文件太大", "File too large"))
+@router.patch("/listings/{listing_id}")
+def edit_listing(listing_id: int, body: dict = Body(...)) -> dict:
     try:
-        wb = catalog.read(data)
-    except catalog.CatalogError as exc:
-        raise HTTPException(400, tr(f"读不了这个表：{exc}", f"Cannot read this workbook: {exc}"))
-    return store.import_workbook(wb)
-
-
-@router.patch("/listings/{listing_no}")
-def edit_listing(listing_no: int, body: dict = Body(...)) -> dict:
-    try:
-        return store.update_listing(listing_no, body)
+        return store.update_listing(listing_id, body)
     except KeyError:
-        raise HTTPException(404, tr(f"没有 listing #{listing_no}", f"No listing #{listing_no}"))
+        raise HTTPException(404, tr(f"没有这个 listing：{listing_id}", f"No such listing: {listing_id}"))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 
 
-@router.get("/listings/{listing_no}/edits")
-def listing_edits(listing_no: int) -> list[dict]:
-    return store.edits(listing_no)
+@router.get("/listings/{listing_id}/edits")
+def listing_edits(listing_id: int) -> list[dict]:
+    return store.edits(listing_id)
 
 
 @router.get("/edits")
 def all_edits(limit: int = 500) -> list[dict]:
     return store.edits(None, limit)
-
-
-@router.get("/skus/{sku}/history")
-def sku_history(sku: str) -> list[dict]:
-    return store.history(sku.upper())
 
 
 @router.get("/settings")
@@ -129,7 +119,7 @@ def reset_settings() -> dict:
 @router.get("/export")
 def export_xlsx(pull: Optional[int] = None) -> Response:
     out = service.result(pull)
-    stamp = (out["pull"] or {}).get("pulled_at", "")[:10] or "catalog"
+    stamp = ((out["pull"] or {}).get("pulled_at") or "")[:10] or "catalog"
     name = tr("Temu库存与Listing", "Temu-stock-and-listings") + f"_{stamp}.xlsx"
     return Response(
         export.workbook(out),

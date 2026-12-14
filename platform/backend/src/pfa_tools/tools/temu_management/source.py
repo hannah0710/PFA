@@ -1,28 +1,30 @@
-"""Pulling stock from biz.pfa.com's sales & restock analysis report
-(https://biz.pfa.com/online-statistics/sales-restock-analysis).
+"""Pulling from my168.com: e-commerce stock (https://www.my168.com/online-stock)
+and the Temu orders uploaded there (https://www.my168.com/online-order).
 
-Same endpoints as the restock tool (see tools/restock/README.md, "How this
-talks to biz.pfa.com"): the page model's default filter, with `number` set to
-one catalog SKU and `existingSales` off — most Temu SKUs have no sales yet and
-the default filter hides those. One query per SKU, `concurrency` at a time.
+- Stock: every retail SKU the account lists, per warehouse (the account sees
+  NJ(Heller) and CA), a few pages of 200.
+- Orders: every order created in the last `order_days` days (headers), then
+  each order's lines (OnlineOrderGet) — unless an earlier pull already read
+  them and the order was finished (shipped or cancelled) by then.
 
-A report row is one retail product (`DBW550GE-A`); its `sums` are one entry per
-warehouse, each carrying the wholesale number (`DBW550GE`) the catalog uses.
-A row belongs to a catalog SKU when a warehouse entry's number is the SKU, or
-the retail SKU is the SKU itself or `<SKU>-…`.
+Times come from the server in China time (+08:00); they are stored in this
+machine's local time.
 """
 
+from datetime import date, datetime, timedelta
 from typing import Callable, Optional
 
 from pfa_tools.core.i18n import tr
-from pfa_tools.integrations.pfa.auth import tokens
-from pfa_tools.integrations.pfa.client import PfaApiError, PfaClient
-from pfa_tools.integrations.pfa.endpoints import BIZ_HOST
-
-PAGED_URL = f"{BIZ_HOST}/OnlineStatisticses/OnlineSalesRestockAnalysisPaged"
-MODEL_URL = f"{BIZ_HOST}/OnlineStatisticses/OnlineSalesRestockAnalysisManage"
+from pfa_tools.integrations.my168 import client as api
+from pfa_tools.integrations.my168.auth import sessions
+from pfa_tools.integrations.my168.client import My168Client, My168Error
+from pfa_tools.tools.temu_management import store
 
 Progress = Callable[..., None]
+
+#: Order statuses seen on my168: 0 Wait for confirmation, 20 Being shipped
+#: out, 30 Shipped. Anything ≥ 30, negative, or named "cancel…" is finished.
+SHIPPED = 30
 
 
 def _noop(*_a, **_k) -> None:
@@ -36,100 +38,110 @@ def _num(value) -> float:
         return 0.0
 
 
-def belongs(row: dict, sku: str) -> bool:
-    sku = sku.upper()
-    retail = str(row.get("productNumber") or "").upper()
-    if retail == sku or retail.startswith(sku + "-"):
-        return True
-    return any(str(s.get("number") or "").upper() == sku for s in row.get("sums") or [])
+def local_time(value) -> Optional[str]:
+    """'2026-12-15T00:20:01.583+08:00' → '2026-12-14T11:20:01-05:00' (here)."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value)).astimezone().isoformat(timespec="seconds")
+    except ValueError:
+        return None
 
 
-def stock_rows(sku: str, row: dict) -> list[dict]:
-    """A report row's warehouses, in the store's `stock` shape (pieces).
+def is_final(status, status_name: str) -> bool:
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        code = 0
+    return code >= SHIPPED or code < 0 or "cancel" in (status_name or "").lower()
 
-    Pending-approval locks count as locked, as the report shows them with
-    containWaitAudit on.
-    """
+
+def stock_rows(row: dict) -> list[dict]:
     out = []
-    for s in row.get("sums") or []:
+    for s in row.get("sum") or []:
         out.append({
-            "sku": sku,
-            "retail_sku": str(row.get("productNumber") or ""),
+            "retail_sku": str(row.get("number") or "").strip(),
             "warehouse": str(s.get("warehouseName") or "?"),
-            "retail_on_hand": _num(s.get("quantityAvailable")),
-            "retail_booking_incoming": _num(s.get("quantityBookingWaitReceive")),
-            "retail_transfer_incoming": _num(s.get("quantityTransferWaitReceive")),
-            # (sic) the API's own spelling
-            "wholesale_on_hand": _num(s.get("quantityWholesaleAvaialble")),
-            "wholesale_incoming": _num(s.get("quantityWholesaleExpected")),
-            "wholesale_locked": sum(_num(s.get(k)) for k in (
-                "quantityOwnOrderLock", "quantityOwnWaitAuditOrderLock",
-                "quantityTransferOrderLock", "quantityTransferWaitAuditOrderLock")),
-            "wholesale_locked_expected": _num(s.get("quantityWholesaleLockedExpected"))
-            + _num(s.get("quantityWholesaleWaitAuditLockedExpected")),
+            "name": str(row.get("name") or ""),
+            "retail_available": _num(s.get("quantityAvailable")),
+            "wait_receive": _num(s.get("quantityWaitReceive")),
+            "outbounding": _num(s.get("quantityOutbounding")),
+            "abnormal": _num(s.get("quantityAbnormal")),
+            "wholesale_available": _num(s.get("quantityWholesaleAvaialble")),  # (sic)
+            "wholesale_locked": _num(s.get("quantityOrderLock")),
+            "case_rate": int(_num(s.get("rate"))) or None,
         })
     return out
 
 
-def sales_row(sku: str, row: dict) -> dict:
+def order_header(o: dict) -> dict:
     return {
-        "sku": sku,
-        "retail_sku": str(row.get("productNumber") or ""),
-        "product_name": str(row.get("productEnglishName") or row.get("productName") or ""),
-        "case_rate": int(_num(row.get("caseRate"))) or None,
-        "sale_7": _num(row.get("quantitySalePast7")),
-        "sale_30": _num(row.get("quantitySalePast30")),
-        "avg_7": _num(row.get("quantitySaleAveragePast7")),
-        "avg_30": _num(row.get("quantitySaleAveragePast30")),
+        "id": o["id"], "number": str(o.get("number") or ""), "shop": str(o.get("shopName") or ""),
+        "platform": str(o.get("platformName") or ""), "warehouse": str(o.get("warehouseName") or ""),
+        "status": o.get("status"), "status_name": str(o.get("statusName") or ""),
+        "created_at": local_time(o.get("createTime")), "confirmed_at": local_time(o.get("confirmTime")),
+        "delivered_at": local_time(o.get("deliveryTime")),
     }
 
 
-def fetch(skus: list[str], concurrency: int = 6, progress: Optional[Progress] = None) -> dict:
-    """Log in if needed and read every SKU's report rows.
+def order_detail(o: dict) -> dict:
+    lines = []
+    for sub in o.get("subs") or []:
+        items = [{"id": it["id"], "product_number": str(it.get("productNumber") or ""),
+                  "product_name": str(it.get("productName") or ""), "quantity": _num(it.get("quantity"))}
+                 for it in sub.get("items") or []]
+        if not items:
+            # A plain line ships its own product.
+            items = [{"id": sub["id"] + ":self", "product_number": str(sub.get("productNumber") or ""),
+                      "product_name": str(sub.get("productName") or ""), "quantity": _num(sub.get("quantity"))}]
+        lines.append({
+            "id": sub["id"], "shop_sku": str(sub.get("shopProductNumber") or "").strip(),
+            "shop_name": str(sub.get("shopProductName") or ""), "product_number": str(sub.get("productNumber") or ""),
+            "quantity": _num(sub.get("quantity")), "items": items,
+        })
+    return {"lines": lines, "final": is_final(o.get("status"), str(o.get("statusName") or ""))}
 
-    Returns {"stock": [...], "sales": [...], "found": n, "missing": [...],
-    "requests": n}.
-    """
+
+def fetch(order_days: int, concurrency: int = 6, progress: Optional[Progress] = None) -> dict:
+    """Log in if needed; pull stock and orders; save both. Returns a summary."""
     progress = progress or _noop
-    progress(tr("登录（请在弹出的 Chrome 窗口里登录）", "Logging in (sign in in the Chrome window that opens)"))
-    token = tokens.get()
+    progress(tr("登录 my168（请在弹出的 Chrome 窗口里登录）", "Logging in to my168 (sign in in the Chrome window that opens)"))
+    session = sessions.get()
     try:
-        with PfaClient(token, concurrency=concurrency) as client:
-            base = {**client.default_filter(MODEL_URL), "existingSales": False, "precise": False}
-            label = tr("读取库存", "Reading stock")
+        with My168Client(session, concurrency=concurrency) as client:
+            warehouse_ids = [w["key"] for w in client.warehouses()]
+            progress(tr("读取 my168 库存", "Reading my168 stock"))
+            rows = client.paged(api.STOCK_PAGED, {"customerCode": None, "number": "", "name": "",
+                                                  "warehouseIds": warehouse_ids, "queryTypes": []})
+            stock = [r for row in rows for r in stock_rows(row)]
 
-            def one(sku: str) -> list[dict]:
-                rows = client.paged(PAGED_URL, {**base, "number": sku}, sort="quantitySalePast7",
-                                    order="desc", page_size=50, max_pages=4)
-                return [r for r in rows if belongs(r, sku)]
-
-            progress(label, 0, len(skus))
-            results = client.map(one, skus, progress=lambda d, t: progress(label, d, t))
-            missing = [sku for sku, rows in zip(skus, results) if not rows]
-            if len(missing) > len(skus) / 2:
-                # The SKU search found less than half: read the whole report
-                # once and match here instead of trusting the server's search.
-                progress(tr("逐个查找没找到，改为读取整张报表", "Per-SKU search came back short; reading the whole report"))
-                every = client.paged(PAGED_URL, base, sort="quantitySalePast7", order="desc", page_size=500)
-                for i, sku in enumerate(skus):
-                    if not results[i]:
-                        results[i] = [r for r in every if belongs(r, sku)]
+            progress(tr("读取 my168 订单", "Reading my168 orders"))
+            since = (date.today() - timedelta(days=order_days)).isoformat() + " 00:00:00"
+            heads = client.paged(api.ORDER_PAGED, {
+                "onlineShopIds": [], "warehouseIds": warehouse_ids, "number": "", "createTimeBegin": since,
+                "createTimeEnd": None, "productNumber": "", "wholesaleProductNumber": "", "productName": "",
+                "status": None, "statuses": [], "outboundStatuses": [], "orderOperationExceptions": [],
+                "orderSourceExceptions": [], "waybillRequestStatuses": [], "inquiryStatuses": [],
+            })
+            headers = [order_header(o) for o in heads]
+            todo = sorted(store.orders_needing_detail([h["id"] for h in headers]))
+            label = tr("读取订单明细", "Reading order lines")
+            progress(label, 0, len(todo))
+            got = client.map(lambda i: client.post(api.ORDER_GET, id=i), todo,
+                             progress=lambda d, t: progress(label, d, t))
+            details = {i: order_detail(o or {}) for i, o in zip(todo, got)}
             requests = client.requests
-    except PfaApiError as exc:
+    except My168Error as exc:
         if exc.is_auth_error:
-            tokens.forget()
-            raise RuntimeError(tr("登录已失效，请重新拉取（会再弹出登录窗口）。",
-                                  "The login expired; pull again (the login window opens again).")) from exc
+            sessions.forget()
+            raise RuntimeError(tr("my168 登录已失效，请重新拉取（会再弹出登录窗口）。",
+                                  "The my168 login expired; pull again (the login window opens again).")) from exc
         raise
 
-    stock: list[dict] = []
-    sales: list[dict] = []
-    missing: list[str] = []
-    for sku, rows in zip(skus, results):
-        if not rows:
-            missing.append(sku)
-        for row in rows:
-            stock.extend(stock_rows(sku, row))
-            sales.append(sales_row(sku, row))
-    return {"stock": stock, "sales": sales, "found": len(skus) - len(missing), "missing": missing,
+    store.save_orders(headers, details)
+    warnings = []
+    if not stock:
+        warnings.append(tr("my168 没有返回任何库存。", "my168 returned no stock."))
+    pull_id = store.save_pull(stock, requests, len(headers), warnings)
+    return {"pull": pull_id, "stock_rows": len(stock), "orders": len(headers), "details_read": len(todo),
             "requests": requests}

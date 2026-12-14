@@ -1,22 +1,23 @@
 <script lang="ts">
-	import { tm, n, applySaved, stamp } from '$lib/temu_management/state.svelte';
+	import { tm, n, q, applySaved, stamp } from '$lib/temu_management/state.svelte';
 	import { api, type Edit, type Listing, type ListingChanges } from '$lib/api/temu_management';
 	import { t } from '$lib/i18n.svelte';
 
-	type Show = 'all' | 'alive' | 'dead' | 'todo';
+	type Show = 'all' | 'alive' | 'dead' | 'todo' | 'removed';
 	let show = $state<Show>('all');
 	let search = $state('');
 	let batch = $state<string>('');
 	/** listing_no → 'saving' | 'saved' | error text */
 	let saving = $state<Record<number, string>>({});
-	let history = $state<{ no: number; edits: Edit[] } | null>(null);
+	let history = $state<{ id: number; edits: Edit[] } | null>(null);
 
 	let r = $derived(tm.result!);
 	let shows = $derived<[Show, string][]>([
 		['all', t('全部', 'All')],
 		['alive', t('在售', 'Live')],
 		['dead', t('已下架', 'Not live')],
-		['todo', t('缺尺寸或重量', 'Missing size or weight')]
+		['todo', t('缺尺寸或重量', 'Missing size or weight')],
+		['removed', t('表格里已删', 'Gone from sheet')]
 	]);
 	let batches = $derived([...new Set(r.listings.map((l) => l.batch).filter((b) => b !== null))].sort());
 
@@ -28,28 +29,31 @@
 			if (batch && String(l.batch) !== batch) return false;
 			if (search) {
 				const want = search.trim().toUpperCase();
-				if (!(l.name.toUpperCase().includes(want) || l.item_no.toUpperCase().includes(want) || l.temu_sku_id.includes(want) || String(l.listing_no) === want)) return false;
+				if (!(l.name.toUpperCase().includes(want) || l.item_no.toUpperCase().includes(want) || l.temu_sku_id.includes(want) || String(l.listing_no) === want.replace('#', ''))) return false;
 			}
+			if (show === 'removed') return !l.in_sheet;
+			if (!l.in_sheet) return false;
 			if (show === 'alive') return l.alive;
 			if (show === 'dead') return !l.alive;
 			if (show === 'todo') return missing(l);
 			return true;
 		})
 	);
-	let done = $derived(r.listings.filter((l) => !missing(l)).length);
-	let alive = $derived(r.listings.filter((l) => l.alive).length);
+	let current = $derived(r.listings.filter((l) => l.in_sheet));
+	let done = $derived(current.filter((l) => !missing(l)).length);
+	let alive = $derived(current.filter((l) => l.alive).length);
 
 	async function save(l: Listing, changes: ListingChanges) {
-		saving[l.listing_no] = 'saving';
+		saving[l.id] = 'saving';
 		try {
-			applySaved(await api.editListing(l.listing_no, changes), Object.keys(changes) as (keyof Listing)[]);
-			saving[l.listing_no] = 'saved';
-			if (history?.no === l.listing_no) history = { no: l.listing_no, edits: await api.listingEdits(l.listing_no) };
+			applySaved(await api.editListing(l.id, changes), Object.keys(changes) as (keyof Listing)[]);
+			saving[l.id] = 'saved';
+			if (history?.id === l.id) history = { id: l.id, edits: await api.listingEdits(l.id) };
 			setTimeout(() => {
-				if (saving[l.listing_no] === 'saved') delete saving[l.listing_no];
+				if (saving[l.id] === 'saved') delete saving[l.id];
 			}, 2500);
 		} catch (e) {
-			saving[l.listing_no] = e instanceof Error ? e.message : String(e);
+			saving[l.id] = e instanceof Error ? e.message : String(e);
 		}
 	}
 
@@ -57,7 +61,7 @@
 		const text = (e.currentTarget as HTMLInputElement).value.trim();
 		const value = text === '' ? null : Number(text);
 		if (value !== null && (!Number.isFinite(value) || value < 0)) {
-			saving[l.listing_no] = t('请输入不小于 0 的数字', 'Enter a number of 0 or more');
+			saving[l.id] = t('请输入不小于 0 的数字', 'Enter a number of 0 or more');
 			return;
 		}
 		if (value === l[field]) return;
@@ -65,11 +69,11 @@
 	}
 
 	async function showHistory(l: Listing) {
-		if (history?.no === l.listing_no) {
+		if (history?.id === l.id) {
 			history = null;
 			return;
 		}
-		history = { no: l.listing_no, edits: await api.listingEdits(l.listing_no) };
+		history = { id: l.id, edits: await api.listingEdits(l.id) };
 	}
 
 	const FIELD: Record<string, [string, string]> = {
@@ -105,7 +109,7 @@
 	</label>
 	<input class="input" style="width:240px" placeholder={t('# / 名称 / ITEM NO. / Temu SKU ID', '# / name / ITEM NO. / Temu SKU ID')} bind:value={search} />
 	<span class="text-muted small">
-		{t(`${rows.length} 个 · 在售 ${alive}/${r.listings.length} · 尺寸重量已填 ${done}/${r.listings.length}`, `${rows.length} shown · ${alive}/${r.listings.length} live · size & weight filled ${done}/${r.listings.length}`)}
+		{t(`${rows.length} 个 · 在售 ${alive}/${current.length} · 尺寸重量已填 ${done}/${current.length}`, `${rows.length} shown · ${alive}/${current.length} live · size & weight filled ${done}/${current.length}`)}
 	</span>
 </div>
 
@@ -119,6 +123,7 @@
 				<th>{t('组成', 'Contents')}</th>
 				<th title={t('长 × 宽 × 高，英寸', 'Length × width × height, inches')}>{t('尺寸 L × W × H (in)', 'Size L × W × H (in)')}</th>
 				<th>{t('重量', 'Weight')}</th>
+				<th class="num" title={t('my168 上 Temu 订单卖出的 listing 数（按 Temu SKU ID 对应）', 'Listings sold on my168 Temu orders (matched by Temu SKU ID)')}>{t('7 / 30天售', 'Sold 7 / 30d')}</th>
 				<th class="num" title={t('按当前电商现货能做几个（括号里含批发可售）', 'How many the current retail stock can make (in brackets: including wholesale on hand)')}>{t('NJ 可做', 'NJ can make')}</th>
 				<th class="num" title={t('按当前电商现货能做几个（括号里含批发可售）', 'How many the current retail stock can make (in brackets: including wholesale on hand)')}>{t('CA 可做', 'CA can make')}</th>
 				<th>{t('备注', 'Note')}</th>
@@ -126,9 +131,9 @@
 			</tr>
 		</thead>
 		<tbody>
-			{#each rows as l (l.listing_no)}
+			{#each rows as l (l.id)}
 				<tr class:muted-row={!l.alive} style="vertical-align:top">
-					<td class="nowrap">{l.listing_no}<div class="text-muted small">B{l.batch ?? '—'}</div></td>
+					<td class="nowrap">{l.listing_no ?? '—'}<div class="text-muted small">B{l.batch ?? '—'}</div>{#if !l.in_sheet}<span class="tag tag-neutral">{t('表格已删', 'Gone')}</span>{/if}</td>
 					<td>
 						<input
 							type="checkbox"
@@ -157,21 +162,22 @@
 						<input class="input dim" type="number" min="0" step="0.01" placeholder="oz" aria-label={t('重量 oz', 'Weight oz')} value={l.weight_oz ?? ''} onchange={(e) => num(l, 'weight_oz', e)} /> oz
 						{#if l.weight_total_lb !== null}<div class="text-muted small">= {n(l.weight_total_lb, 3)} lb</div>{/if}
 					</td>
+					<td class="num nowrap">{#if l.temu_sku_id}{q(l.sold['7']) || '0'} / {q(l.sold['30']) || '0'}{:else}<span class="text-muted small" title={t('表格里没有 Temu SKU ID，对不上订单', 'No Temu SKU ID in the sheet, so orders cannot be matched')}>—</span>{/if}</td>
 					<td class="num">{n(l.capacity.NJ.retail)}<div class="text-muted small">({n(l.capacity.NJ.with_wholesale)})</div></td>
 					<td class="num">{n(l.capacity.CA.retail)}<div class="text-muted small">({n(l.capacity.CA.with_wholesale)})</div></td>
 					<td>
 						<input class="input" style="width:150px" value={l.note} aria-label={t('备注', 'Note')} onchange={(e) => e.currentTarget.value.trim() !== l.note && save(l, { note: e.currentTarget.value })} />
 					</td>
 					<td class="nowrap small">
-						{#if saving[l.listing_no] === 'saving'}<span class="text-muted">{t('保存中…', 'Saving…')}</span>
-						{:else if saving[l.listing_no] === 'saved'}<span class="tag tag-green">{t('已保存', 'Saved')}</span>
-						{:else if saving[l.listing_no]}<span class="tag tag-red" title={saving[l.listing_no]}>{t('没保存', 'Not saved')}</span>{/if}
+						{#if saving[l.id] === 'saving'}<span class="text-muted">{t('保存中…', 'Saving…')}</span>
+						{:else if saving[l.id] === 'saved'}<span class="tag tag-green">{t('已保存', 'Saved')}</span>
+						{:else if saving[l.id]}<span class="tag tag-red" title={saving[l.id]}>{t('没保存', 'Not saved')}</span>{/if}
 						<button class="btn btn-ghost" style="padding:2px 8px;font-size:12px" onclick={() => showHistory(l)}>{t('记录', 'History')}</button>
 					</td>
 				</tr>
-				{#if history?.no === l.listing_no}
+				{#if history?.id === l.id}
 					<tr>
-						<td colspan="10">
+						<td colspan="11">
 							{#if history.edits.length}
 								<table class="table small" style="max-width:640px">
 									<thead><tr><th>{t('时间', 'When')}</th><th>{t('字段', 'Field')}</th><th>{t('原值', 'Old')}</th><th>{t('新值', 'New')}</th></tr></thead>
@@ -193,8 +199,8 @@
 </div>
 <p class="text-muted small">
 	{t(
-		'改完一格离开（或回车）就自动保存到数据库，每次修改都留记录。“可做”= 按当前电商现货能凑出几个这个 listing（括号含批发可售），混装按每个 SKU 的件数取最少。',
-		'Each field saves to the database as soon as you leave it (or press Enter), and every change is logged. "Can make" = how many of this listing the current retail stock can fill (in brackets: including wholesale on hand); for mix sets, the scarcest SKU decides.'
+		'listing 本身（名称、组成、Temu SKU ID）在 Google 表格里改，点“只同步表格”读进来。尺寸、重量、在售、备注在这里填，离开一格（或回车）就保存到数据库，每次修改都留记录；表格调整行顺序也不会丢。“可做”= 按 my168 电商可用能凑出几个（括号含批发可用），混装按最缺的 SKU 算。',
+		'Edit the listings themselves (name, contents, Temu SKU ID) in the Google Sheet and click "Sync sheet only". Size, weight, live and note are entered here: each field saves to the database when you leave it (or press Enter), every change is logged, and they stay with the listing if rows move in the sheet. "Can make" = how many my168 retail stock can fill (in brackets: with wholesale); for mix sets the scarcest SKU decides.'
 	)}
 </p>
 
