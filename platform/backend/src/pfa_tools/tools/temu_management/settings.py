@@ -1,0 +1,147 @@
+"""Settings for the replenishment / transfer suggestions.
+
+Saved to ~/.pfa-tools/temu_management/settings.json.
+"""
+
+from pydantic import BaseModel, Field, field_validator
+
+from pfa_tools.core.config import tool_dir
+from pfa_tools.core.i18n import tr
+
+GROUPS_EN = {"数据来源": "Data sources", "补货": "Replenishment", "装箱": "Packing", "拉数": "Pulling"}
+
+
+def _f(default, label: str, help: str, group: str, ge=None, le=None, unit: str = "", en: tuple[str, str] = ("", "")):
+    return Field(default, ge=ge, le=le, json_schema_extra={
+        "label": label, "help": help, "group": group, "unit": unit,
+        "label_en": en[0], "help_en": en[1], "group_en": GROUPS_EN.get(group, group),
+    })
+
+
+SHEET_URL = "https://docs.google.com/spreadsheets/d/1I2cXKnXZo1RkzgjK9Mp_Kle897u-Xkv7Kif2pUHvM1c/edit"
+
+
+class Settings(BaseModel):
+    sheet_url: str = _f(
+        SHEET_URL, "Temu 选品表（Google Sheet）", "SKU 和 listing 从这张表读取，只读。表格需设为“知道链接的任何人可查看”。", "数据来源",
+        en=("Temu catalog (Google Sheet)", "SKUs and listings are read from this sheet, read only. It must be shared 'anyone with the link can view'."),
+    )
+    summary_gid: str = _f(
+        "0", "Summary 标签页 gid", "SKU 所在的标签页：打开该页时网址里 #gid= 后面的数字。", "数据来源",
+        en=("Summary tab gid", "The tab with the SKUs: the number after #gid= in its URL."),
+    )
+    listing_gid: str = _f(
+        "1289497084", "Listing 标签页 gid", "listing 所在的标签页：打开该页时网址里 #gid= 后面的数字。", "数据来源",
+        en=("Listing tab gid", "The tab with the listings: the number after #gid= in its URL."),
+    )
+    images_gid: str = _f(
+        "1271225217", "图片标签页 gid", "SKU 单元格带图片链接的标签页（Product Info）。留空就只用 my168 的商品图。", "数据来源",
+        en=("Picture tab gid", "The tab whose SKU cells link to the SKU's picture (Product Info). Leave empty to use my168's pictures only."),
+    )
+    order_days: int = _f(
+        45, "读取最近几天的 my168 订单", "每次拉取读这么多天内创建的订单（已读过且已发货的订单不再重读）。", "数据来源", 7, 365, "天",
+        en=("my168 orders to read", "Each pull reads orders created within this many days (orders already read and shipped are not re-read)."),
+    )
+    demand_window: int = _f(
+        30, "按几天的销量算", "7 或 30：用 my168 上近 7 天还是近 30 天的 Temu 订单，按发货仓分别算每天要发多少件。", "补货", 7, 30, "天",
+        en=("Sales window for demand", "7 or 30: daily demand per shipping warehouse from the last 7 or 30 days of Temu orders on my168."),
+    )
+    target_days: int = _f(
+        30, "电商库存目标天数", "每个区域的电商（零售）库存 + 在途补到够卖这么多天。", "补货", 1, 180, "天",
+        en=("Retail stock target", "Top each region's retail (e-commerce) stock plus incoming up to this many days of sales."),
+    )
+    low_days: int = _f(
+        14, "低于几天就要补", "电商库存 + 在途不够卖这么多天时，提示补货或调拨。", "补货", 0, 180, "天",
+        en=("Replenish below", "When retail stock plus incoming covers fewer days than this, suggest replenishing or a transfer."),
+    )
+    min_retail_pcs: int = _f(
+        0, "每个区域最少电商库存", "在售 listing 用到的 SKU，每个区域电商库存至少留这么多件（没有销量时也提示）。0 = 只按销量算。", "补货", 0, 100000, "件",
+        en=("Minimum retail stock per region", "SKUs used by a live listing keep at least this many retail pcs in each region, even without sales. 0 = by sales only."),
+    )
+    whole_cases: bool = _f(
+        True, "按整箱建议", "批发转电商、跨区调拨的数量向上取整到整箱（不超过可用数）。", "补货",
+        en=("Suggest whole cases", "Round wholesale-to-retail and cross-region quantities up to whole cases (never beyond what is available)."),
+    )
+    dim_divisor: int = _f(
+        139, "体积重除数", "体积重 = 长 × 宽 × 高（英寸）÷ 这个数。UPS / FedEx 是 139，USPS 是 166。", "装箱", 100, 400, "",
+        en=("Dimensional weight divisor", "Dimensional weight = L × W × H (in) ÷ this. 139 for UPS / FedEx, 166 for USPS."),
+    )
+    padding_in: float = _f(
+        0.0, "外箱每边加多少", "外箱比套装叠起来的尺寸每个方向多出的英寸（纸箱壁厚、填充）。", "装箱", 0, 12, "in",
+        en=("Outer box allowance", "Inches added to each dimension of the stacked sets (carton walls, filler)."),
+    )
+    box_weight_lb: float = _f(
+        0.0, "外箱自重", "每个包裹的纸箱和填充物重量。", "装箱", 0, 50, "lb",
+        en=("Box weight", "Weight of the carton and filler per parcel."),
+    )
+    max_length_in: float = _f(
+        108.0, "最长边上限", "单个包裹最长边不能超过。", "装箱", 1, 200, "in",
+        en=("Longest side limit", "A parcel's longest side may not exceed this."),
+    )
+    max_length_girth_in: float = _f(
+        165.0, "长 + 周长上限", "长 + 2 ×（宽 + 高）不能超过。", "装箱", 1, 400, "in",
+        en=("Length + girth limit", "Length + 2 × (width + height) may not exceed this."),
+    )
+    max_weight_lb: float = _f(
+        150.0, "单包重量上限", "单个包裹实重不能超过，超过就拆成多个包裹。", "装箱", 1, 500, "lb",
+        en=("Parcel weight limit", "A parcel's actual weight may not exceed this; beyond it the sets are split into more parcels."),
+    )
+    concurrency: int = _f(
+        6, "拉数并发", "同时发出的请求数，5–8 比较稳。", "拉数", 1, 10, "个",
+        en=("Pull concurrency", "Requests sent at once; 5–8 is steady."),
+    )
+
+    @field_validator("demand_window")
+    @classmethod
+    def _window(cls, value: int) -> int:
+        if value not in (7, 30):
+            raise ValueError(tr("只能是 7 或 30", "Must be 7 or 30"))
+        return value
+
+    @property
+    def limits(self):
+        from pfa_tools.tools.temu_management.packing import Limits
+
+        return Limits(dim_divisor=self.dim_divisor, padding_in=self.padding_in, box_weight_lb=self.box_weight_lb,
+                      max_length_in=self.max_length_in, max_length_girth_in=self.max_length_girth_in,
+                      max_weight_lb=self.max_weight_lb)
+
+    @field_validator("summary_gid", "listing_gid", "images_gid")
+    @classmethod
+    def _gid(cls, value: str, info) -> str:
+        value = str(value).strip()
+        if info.field_name == "images_gid" and value == "":
+            return value
+        if not value.isdigit():
+            raise ValueError(tr("gid 应该是数字", "A gid is a number"))
+        return value
+
+
+def fields_by_group() -> list[tuple[str, list[tuple[str, dict]]]]:
+    groups: dict[str, list] = {}
+    for name, info in Settings.model_fields.items():
+        extra = dict(info.json_schema_extra or {})
+        groups.setdefault(extra.get("group", ""), []).append((name, extra))
+    return list(groups.items())
+
+
+def _path():
+    return tool_dir("temu_management") / "settings.json"
+
+
+def load() -> Settings:
+    path = _path()
+    if path.exists():
+        return Settings.model_validate_json(path.read_text(encoding="utf-8"))
+    return Settings()
+
+
+def save(settings: Settings) -> None:
+    _path().write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+
+
+def reset() -> Settings:
+    path = _path()
+    if path.exists():
+        path.unlink()
+    return Settings()
