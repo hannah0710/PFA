@@ -9,7 +9,8 @@
 		{ href: '/fulfillment', label: t('履约建议', 'Fulfillment') },
 		{ href: '/restock', label: t('补货建议', 'Restock') },
 		{ href: '/transit', label: t('海运在途', 'Ocean transit') },
-		{ href: '/pfacom', label: t('PFA.com 订单', 'PFA.com orders') }
+		{ href: '/pfacom', label: t('PFA.com 订单', 'PFA.com orders') },
+		{ href: '/temu_management', label: t('Temu 管理', 'Temu') }
 	]);
 
 	$effect(() => {

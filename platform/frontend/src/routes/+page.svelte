@@ -34,6 +34,11 @@
 		<div class="card-title" style="font-size:24px">{t('订单看板', 'Order dashboard')}</div>
 		<p class="card-body">{t('每天多少单、客户自助还是销售录入、完成率、复购、发货时效、待发货和待付款。', 'Orders per day, self-serve vs. sales-entered, completion rate, repeat buying, shipping time, orders waiting to ship or to be paid.')}</p>
 	</a>
+	<a class="card elev-sm" href="/temu_management">
+		<div class="card-kicker">Temu</div>
+		<div class="card-title" style="font-size:24px">{t('Temu 管理', 'Temu management')}</div>
+		<p class="card-body">{t('Temu SKU 在 NJ / CA 各仓的电商、批发现货和在途，补货和调拨建议；listing 尺寸、重量、在售状态。', 'Retail and wholesale stock, on hand and incoming, of the Temu SKUs at each NJ / CA warehouse, with replenishment and transfer suggestions; listing size, weight and live status.')}</p>
+	</a>
 	<div class="card" style="opacity:0.55">
 		<div class="card-kicker">{t('规划中', 'Planned')}</div>
 		<div class="card-title" style="font-size:24px">{t('生产单', 'Production orders')}</div>

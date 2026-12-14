@@ -11,6 +11,9 @@
     ./pfa transit probe               print one response per transport endpoint
     ./pfa pfacom pull                 log in, pull PFA.com's sales orders, save the run
     ./pfa pfacom show                 print the latest run's summary (since the launch date)
+    ./pfa temu import FILE.xlsx       import the Temu catalog (Summary + Listing sheets)
+    ./pfa temu pull                   log in, pull every Temu SKU's stock, save it
+    ./pfa temu show                   print the latest pull's suggestions
     ./pfa restock run                 log in, pull the restock report, write Excel + HTML
     ./pfa restock run --replay DIR    recompute a saved day's raw/ folder
 """
@@ -32,6 +35,8 @@ transit = typer.Typer(no_args_is_help=True, help="海运在途柜监控")
 app.add_typer(transit, name="transit")
 pfacom = typer.Typer(no_args_is_help=True, help="PFA.com 订单看板")
 app.add_typer(pfacom, name="pfacom")
+temu = typer.Typer(no_args_is_help=True, help="Temu 管理（库存 / listing）")
+app.add_typer(temu, name="temu")
 
 
 def _restock_cli():
@@ -313,6 +318,47 @@ def _pfacom_summary(run_id: str) -> None:
     if excluded["tests"] or excluded["customers"]:
         typer.echo(f"  未计入：测试单 {excluded['tests']}，排除客户 {excluded['customers']}")
     for w in r["run"]["warnings"]:
+        typer.echo(f"  ! {w}")
+
+
+@temu.command("import")
+def temu_import(path: Path = typer.Argument(..., exists=True, help="Temu选品.xlsx")) -> None:
+    """Import the catalog; what people entered on the listings page stays."""
+    from pfa_tools.tools.temu_management import catalog, store
+
+    out = store.import_workbook(catalog.read(path.read_bytes()))
+    typer.echo(f"products {out['products']} · listings {out['listings']} "
+               f"(new {out['new_listings']}, updated {out['updated_listings']})")
+    for w in out["warnings"]:
+        typer.echo(f"  ! {w}")
+
+
+@temu.command("pull")
+def temu_pull() -> None:
+    """Log in, read every catalog SKU's stock from the restock report, save it."""
+    from pfa_tools.tools.temu_management import service
+
+    def progress(stage: str, done: int = 0, total: int = 0) -> None:
+        typer.echo(f"  {stage} {done}/{total}" if total else f"  {stage}")
+
+    out = service.pull(progress)
+    typer.echo(f"saved pull {out['pull']}: {out['found']}/{out['skus']} SKUs found")
+    temu_show()
+
+
+@temu.command("show")
+def temu_show() -> None:
+    """Print the latest pull's suggestions."""
+    from pfa_tools.tools.temu_management import service
+
+    r = service.result()
+    if not r["pull"]:
+        raise typer.Exit("还没有拉过数据：先运行 ./pfa temu pull")
+    typer.echo(f"pull {r['pull']['id']} at {r['pull']['pulled_at']} · {r['counts']}")
+    for row in r["skus"]:
+        for a in row["actions"]:
+            typer.echo(f"  {row['sku']:<14} {a['text']}")
+    for w in r["pull"]["warnings"]:
         typer.echo(f"  ! {w}")
 
 

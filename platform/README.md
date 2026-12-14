@@ -9,6 +9,10 @@ package `pfa_tools`) and one SvelteKit frontend (`frontend/`). Tools so far:
   [its README](backend/src/pfa_tools/tools/restock/README.md).
 - **海运在途监控** (`tools/transit/`, pages `/transit`), described below.
 - **PFA.com 订单看板** (`tools/pfacom/`, pages `/pfacom`), described below.
+- **Temu 管理** (`tools/temu_management/`, pages `/temu_management`): stock of
+  the Temu SKUs per NJ / CA warehouse with replenishment and transfer
+  suggestions, and the Temu listings' size, weight and live status, kept in
+  SQLite. See [its README](backend/src/pfa_tools/tools/temu_management/README.md).
 
 One login serves every tool.
 
