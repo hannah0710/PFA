@@ -42,6 +42,42 @@ STOCK_PAGED = f"{API}/OnlineStocks/OnlineStockPaged"
 ORDER_PAGED = f"{API}/OnlineOrders/OnlineOrderPaged"
 ORDER_GET = f"{API}/OnlineOrders/OnlineOrderGet"
 
+# For the TEMU → my168 shipping tool (tools/temu_management/shipping). Writes
+# answer {success, value, message, errorCode}; their JSON goes in `command` /
+# `submit`.
+USER_INFO = f"{API}/Identities/UserInfoGet"
+SHOPS = f"{API}/OnlineShops/OnlineShopSelectAsEnumObjects"  # isAll
+#: Shop products ("My Products"): number = the shop's SKU (the Temu SKU ID),
+#: subs = the retail SKUs (`<ITEM NO.>-A`) and how many of each one ships.
+PRODUCT_PAGED = f"{API}/OnlineProducts/OnlineProductPaged"
+PRODUCT_ADD = f"{API}/OnlineProducts/OnlineProductAdd"  # command
+#: A catalog product by number, e.g. "OS140-K-A" — null if none.
+PRODUCT_BY_NUMBER = f"{API}/Products/ProductGetByNumber"  # number
+#: Online-order import: the "custom template" xlsx as `file`; rejected rows
+#: come back as a file at value.failFileUrl (fetch with FILE_DOWNLOAD).
+ORDER_IMPORT = f"{API}/OnlineOrders/OnlineOrderImport"
+#: The customer's own import template (a GET, signed with the header fields as
+#: query parameters, like the site's "Custom Template Download" link). Import
+#: refuses a look-alike workbook, so rows are written into this one.
+ORDER_TEMPLATE = f"{API}/OnlineOrders/OnlineOrderCustomExcelTemplateDownload"
+ORDER_BY_NUMBER = f"{API}/OnlineOrders/OnlineOrderGetByNumber"  # number — null if none
+#: "Confirm" hands orders to the warehouse: submit = {onlineOrderIds}.
+ORDER_CONFIRM = f"{API}/OnlineOrders/OnlineOrderConfirm"
+FILE_DOWNLOAD = f"{API}/Common/FileDownload"  # path
+#: Label PDFs (own host): submit = {customerId}, `files` = the PDFs; my168
+#: attaches each label to the order with that tracking number.
+WAYBILL_IMPORT = "https://waybill.pfa.com/Waybills/WaybillImport"
+
+#: The online-order import template's columns, in order.
+ORDER_TEMPLATE_COLUMNS = [
+    "Shop Name", "Shipping Warehouse", "Order Number", "Product SKU", "Quantity",
+    "Tracking Number", "Shipping Time", "Sample Order", "Order Status", "Product SKU ID",
+    "Order Creation Time", "Required Latest Shipping Time", "Recipient Zip Code",
+    "Recipient Name", "Recipient Phone", "Delivery Address 1", "Delivery Address 2",
+    "City", "State", "Country", "Length (inches)", "Width (inches)", "Height (inches)",
+    "Weight (ounces)", "DC Number", "Remarks",
+]
+
 AUTH_ERRORS = {1002, 1003, 1004, 1005, 1006}
 _RETRYABLE = (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError)
 
@@ -144,3 +180,83 @@ class My168Client:
                     f.cancel()
                 raise
         return out  # type: ignore[return-value]
+
+    # --- for the shipping tool ----------------------------------------------
+
+    @staticmethod
+    def value(payload: Any) -> Any:
+        """A write's `value`; a read's payload as it is."""
+        if isinstance(payload, dict) and "success" in payload and "value" in payload:
+            return payload["value"]
+        return payload
+
+    def lookup(self, url: str, tries: int = 3, **form) -> Any:
+        """A read that is safe to repeat: my168 now and then answers a good
+        lookup with an odd error code (seen: 258), so try again unless the
+        error is about the login."""
+        for attempt in range(tries):
+            try:
+                return self.value(self.post(url, **form))
+            except My168Error as exc:
+                if exc.is_auth_error or attempt == tries - 1:
+                    raise
+                time.sleep(2.0 * (attempt + 1))
+
+    def upload(self, url: str, files: list[tuple[str, tuple]], **form) -> Any:
+        """A multipart POST with files (several may share a field name). Sent
+        once: a write is never repeated."""
+        parts = [(k, (None, v if isinstance(v, str) else json.dumps(v))) for k, v in form.items()] + files
+        response = self._client.post(url, files=parts)
+        self.requests += 1
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and payload.get("success") is False:
+            raise My168Error(payload.get("errorCode"), payload.get("message", ""))
+        response.raise_for_status()
+        return self.value(payload)
+
+    def user_info(self) -> dict:
+        return self.value(self.post(USER_INFO)) or {}
+
+    def shops(self) -> list[dict]:
+        return self.value(self.post(SHOPS, isAll="false")) or []
+
+    def online_products(self) -> list[dict]:
+        return self.paged(PRODUCT_PAGED, {})
+
+    def product_by_number(self, number: str) -> Optional[dict]:
+        return self.lookup(PRODUCT_BY_NUMBER, number=number) or None
+
+    def order_by_number(self, number: str) -> Optional[dict]:
+        return self.lookup(ORDER_BY_NUMBER, number=number) or None
+
+    def download(self, path: str) -> bytes:
+        response = self._client.get(FILE_DOWNLOAD, params={"path": path})
+        response.raise_for_status()
+        return response.content
+
+    def order_template(self) -> bytes:
+        keys = ("ide", "lang", "service", "area", "hostname")
+        params = {k: self._client.headers[k] for k in keys if k in self._client.headers}
+        response = self._client.get(ORDER_TEMPLATE, params=params)
+        self.requests += 1
+        response.raise_for_status()
+        if not response.content.startswith(b"PK"):
+            raise My168Error(None, "my168 did not send the order template (not an xlsx)")
+        return response.content
+
+    def add_online_product(self, command: dict) -> dict:
+        return self.value(self.post(PRODUCT_ADD, command=json.dumps(command))) or {}
+
+    def import_orders(self, xlsx: bytes, filename: str = "orders.xlsx") -> dict:
+        mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        return self.upload(ORDER_IMPORT, [("file", (filename, xlsx, mime))]) or {}
+
+    def import_waybills(self, customer_id: str, pdfs: list[tuple[str, bytes]]) -> Any:
+        files = [("files", (name, data, "application/pdf")) for name, data in pdfs]
+        return self.upload(WAYBILL_IMPORT, files, submit=json.dumps({"customerId": customer_id}))
+
+    def confirm_orders(self, order_ids: list[str]) -> list[dict]:
+        return self.value(self.post(ORDER_CONFIRM, submit=json.dumps({"onlineOrderIds": order_ids}))) or []

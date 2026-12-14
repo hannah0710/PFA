@@ -103,6 +103,15 @@ def order_detail(o: dict) -> dict:
     return {"lines": lines, "final": is_final(o.get("status"), str(o.get("statusName") or ""))}
 
 
+def read_stock(client: My168Client, warehouse_ids: Optional[list[str]] = None) -> list[dict]:
+    """Every retail SKU's stock, one row per SKU and warehouse (stock_rows)."""
+    if warehouse_ids is None:
+        warehouse_ids = [w["key"] for w in client.warehouses()]
+    rows = client.paged(api.STOCK_PAGED, {"customerCode": None, "number": "", "name": "",
+                                          "warehouseIds": warehouse_ids, "queryTypes": []})
+    return [r for row in rows for r in stock_rows(row)]
+
+
 def fetch(order_days: int, concurrency: int = 6, progress: Optional[Progress] = None) -> dict:
     """Log in if needed; pull stock and orders; save both. Returns a summary."""
     progress = progress or _noop
@@ -112,9 +121,7 @@ def fetch(order_days: int, concurrency: int = 6, progress: Optional[Progress] = 
         with My168Client(session, concurrency=concurrency) as client:
             warehouse_ids = [w["key"] for w in client.warehouses()]
             progress(tr("读取 my168 库存", "Reading my168 stock"))
-            rows = client.paged(api.STOCK_PAGED, {"customerCode": None, "number": "", "name": "",
-                                                  "warehouseIds": warehouse_ids, "queryTypes": []})
-            stock = [r for row in rows for r in stock_rows(row)]
+            stock = read_stock(client, warehouse_ids)
 
             progress(tr("读取 my168 订单", "Reading my168 orders"))
             since = (date.today() - timedelta(days=order_days)).isoformat() + " 00:00:00"
