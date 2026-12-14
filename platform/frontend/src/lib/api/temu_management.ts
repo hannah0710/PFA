@@ -71,6 +71,8 @@ export interface Listing {
 	alive: boolean;
 	note: string;
 	updated_at: string | null;
+	/** edited here, not yet written to the sheet's Listing Specs tab */
+	spec_dirty: boolean;
 	capacity: Record<Region, Capacity>;
 	weight_total_lb: number | null;
 	sold: Record<Window, number>;
@@ -186,7 +188,11 @@ export interface Edit {
 	field: string;
 	old: string | null;
 	new: string | null;
+	source: 'page' | 'sheet';
 }
+
+/** where a saved edit stands: in the sheet, waiting for the next sync, or sheet sync not set up */
+export type SheetStatus = 'synced' | 'pending' | 'off';
 
 export interface Job {
 	id: string;
@@ -210,6 +216,8 @@ export interface Meta {
 	running: Job | null;
 	db_path: string;
 	sheet_url: string;
+	specs_on: boolean;
+	specs_pending: number;
 	settings_groups: { group: string; fields: SettingField[] }[];
 }
 
@@ -228,7 +236,11 @@ export const api = {
 	sync: () => request<SyncInfo>('POST', `${BASE}/sync`),
 	fetch: () => request<Job>('POST', `${BASE}/fetch`),
 	job: (id: string) => request<Job>('GET', `${BASE}/jobs/${id}`),
-	editListing: (id: number, changes: ListingChanges) => request<Listing>('PATCH', `${BASE}/listings/${id}`, changes),
+	editListing: (id: number, changes: ListingChanges) =>
+		request<Listing & { sheet: SheetStatus }>('PATCH', `${BASE}/listings/${id}`, changes),
+	specsPushAll: () => request<{ written: number }>('POST', `${BASE}/specs/push-all`),
+	specsSync: () => request<{ pushed: number; rows: number; updated: number; unmatched: number }>('POST', `${BASE}/specs/sync`),
+	specsScript: () => request<{ code: string }>('GET', `${BASE}/specs/script`),
 	pack: (id: number, sets: number) => request<PackPlan>('GET', `${BASE}/listings/${id}/pack${query({ sets })}`),
 	listingEdits: (id: number) => request<Edit[]>('GET', `${BASE}/listings/${id}/edits`),
 	settings: () => request<{ current: Settings; defaults: Settings }>('GET', `${BASE}/settings`),

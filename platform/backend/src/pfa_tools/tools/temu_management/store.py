@@ -29,7 +29,7 @@ from pfa_tools.core.config import tool_dir
 from pfa_tools.tools.temu_management.catalog import Workbook
 
 TOOL = "temu_management"
-VERSION = 3
+VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS listings (
     alive INTEGER NOT NULL DEFAULT 1,
     note TEXT NOT NULL DEFAULT '',
     synced_at TEXT NOT NULL,
-    updated_at TEXT
+    updated_at TEXT,
+    spec_dirty INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS listing_edits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -72,7 +73,8 @@ CREATE TABLE IF NOT EXISTS listing_edits (
     at TEXT NOT NULL,
     field TEXT NOT NULL,
     old TEXT,
-    new TEXT
+    new TEXT,
+    source TEXT NOT NULL DEFAULT 'page'
 );
 CREATE INDEX IF NOT EXISTS listing_edits_listing ON listing_edits (listing_id, at);
 CREATE TABLE IF NOT EXISTS syncs (
@@ -194,9 +196,12 @@ def _migrate(db: sqlite3.Connection) -> None:
             db.execute(f"DROP TABLE {t}")
     db.executescript(SCHEMA)
     # Columns added after version 2 shipped.
-    for table, column in (("products", "image_url"), ("stock", "image_path")):
+    for table, column, kind in (("products", "image_url", "TEXT NOT NULL DEFAULT ''"),
+                                ("stock", "image_path", "TEXT NOT NULL DEFAULT ''"),
+                                ("listings", "spec_dirty", "INTEGER NOT NULL DEFAULT 0"),
+                                ("listing_edits", "source", "TEXT NOT NULL DEFAULT 'page'")):
         if column not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
-            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)", (str(VERSION),))
 
 
@@ -310,6 +315,7 @@ def listings(include_removed: bool = True) -> list[dict]:
             f"SELECT * FROM listings {where} ORDER BY in_sheet DESC, listing_no, id")]
     for r in rows:
         r["components"] = json.loads(r["components"] or "[]")
+        r["spec_dirty"] = bool(r["spec_dirty"])
         # A listing is live when the sheet gives it a Temu SKU ID.
         r["alive"] = bool(r["temu_sku_id"])
         r["in_sheet"] = bool(r["in_sheet"])
@@ -336,6 +342,13 @@ def _coerce(field: str, value):
 
 def update_listing(listing_id: int, changes: dict) -> dict:
     """Apply the page's edits; each changed field is logged in listing_edits."""
+    return edit_listing(listing_id, changes)[0]
+
+
+def edit_listing(listing_id: int, changes: dict, source: str = "page") -> tuple[dict, list[tuple]]:
+    """(the listing, [(field, old, new)]). An edit made here (source "page")
+    marks the listing unsynced until it reaches the sheet; one read from the
+    sheet ("sheet") doesn't."""
     unknown = set(changes) - set(EDITABLE)
     if unknown:
         raise ValueError(f"cannot edit: {', '.join(sorted(unknown))}")
@@ -348,13 +361,54 @@ def update_listing(listing_id: int, changes: dict) -> dict:
         changed = {k: v for k, v in values.items() if row[k] != v}
         for k, v in changed.items():
             db.execute(
-                "INSERT INTO listing_edits (listing_id, at, field, old, new) VALUES (?,?,?,?,?)",
-                (listing_id, at, k, None if row[k] is None else str(row[k]), None if v is None else str(v)),
+                "INSERT INTO listing_edits (listing_id, at, field, old, new, source) VALUES (?,?,?,?,?,?)",
+                (listing_id, at, k, None if row[k] is None else str(row[k]), None if v is None else str(v), source),
             )
         if changed:
             sets = ", ".join(f"{k} = ?" for k in changed)
-            db.execute(f"UPDATE listings SET {sets}, updated_at = ? WHERE id = ?", (*changed.values(), at, listing_id))
-    return listing(listing_id)  # type: ignore[return-value]
+            dirty = ", spec_dirty = 1" if source == "page" else ""
+            db.execute(f"UPDATE listings SET {sets}, updated_at = ?{dirty} WHERE id = ?",
+                       (*changed.values(), at, listing_id))
+        diffs = [(k, row[k], v) for k, v in changed.items()]
+    return listing(listing_id), diffs  # type: ignore[return-value]
+
+
+def mark_synced(ids: list[int]) -> None:
+    if not ids:
+        return
+    with connect() as db:
+        db.execute(f"UPDATE listings SET spec_dirty = 0 WHERE id IN ({','.join('?' * len(ids))})", ids)
+
+
+def apply_specs(rows: list[dict]) -> dict:
+    """Make listings match the sheet's Listing Specs rows (sheet wins), except
+    listings with an edit not yet written to the sheet."""
+    from pfa_tools.tools.temu_management import specs
+
+    current = [l for l in listings() if l["in_sheet"]]
+    by_key = {specs.key(l): l for l in current}
+    by_no = {l["listing_no"]: l for l in current}
+    updated, unmatched = 0, 0
+    for r in rows:
+        l = by_key.get(str(r.get("Key") or ""))
+        if l is None:
+            try:
+                no = int(float(r.get("#")))
+            except (TypeError, ValueError):
+                no = None
+            l = by_no.get(no)
+            if l is not None and str(r.get("Listing") or "") not in ("", l["name"]):
+                l = None
+        if l is None:
+            unmatched += 1
+            continue
+        if l["spec_dirty"]:
+            continue
+        want = {k: v for k, v in specs.values(r).items() if l[k] != v}
+        if want:
+            edit_listing(l["id"], want, source="sheet")
+            updated += 1
+    return {"rows": len(rows), "updated": updated, "unmatched": unmatched}
 
 
 def edits(listing_id: Optional[int] = None, limit: int = 500) -> list[dict]:

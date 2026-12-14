@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tm, n, q, applySaved, stamp } from '$lib/temu_management/state.svelte';
+	import { tm, n, q, applySaved, stamp, load, loadMeta } from '$lib/temu_management/state.svelte';
 	import { api, type Edit, type Listing, type ListingChanges } from '$lib/api/temu_management';
 	import { t } from '$lib/i18n.svelte';
 	import Thumb from '$lib/temu_management/Thumb.svelte';
@@ -8,7 +8,7 @@
 	let show = $state<Show>('all');
 	let search = $state('');
 	let batch = $state<string>('');
-	/** listing_no → 'saving' | 'saved' | error text */
+	/** listing id → 'saving' | 'synced' | 'pending' | 'off' | error text */
 	let saving = $state<Record<number, string>>({});
 	let history = $state<{ id: number; edits: Edit[] } | null>(null);
 
@@ -47,11 +47,13 @@
 	async function save(l: Listing, changes: ListingChanges) {
 		saving[l.id] = 'saving';
 		try {
-			applySaved(await api.editListing(l.id, changes), Object.keys(changes) as (keyof Listing)[]);
-			saving[l.id] = 'saved';
+			const saved = await api.editListing(l.id, changes);
+			applySaved(saved, Object.keys(changes) as (keyof Listing)[]);
+			saving[l.id] = saved.sheet;
+			if (tm.meta) tm.meta.specs_pending = r.listings.filter((x) => x.spec_dirty && x.in_sheet).length;
 			if (history?.id === l.id) history = { id: l.id, edits: await api.listingEdits(l.id) };
 			setTimeout(() => {
-				if (saving[l.id] === 'saved') delete saving[l.id];
+				if (saving[l.id] === 'synced' || saving[l.id] === 'off') delete saving[l.id];
 			}, 2500);
 		} catch (e) {
 			saving[l.id] = e instanceof Error ? e.message : String(e);
@@ -87,6 +89,23 @@
 		alive: ['在售（旧）', 'Live (old)']
 	};
 	const fieldName = (f: string) => (FIELD[f] ? t(FIELD[f][0], FIELD[f][1]) : f);
+	async function syncNow() {
+		syncing = true;
+		syncMsg = '';
+		try {
+			const out = await api.specsSync();
+			syncMsg = t(`已同步：写入 ${out.pushed} 条，从表格更新 ${out.updated} 条。`, `Synced: ${out.pushed} written, ${out.updated} updated from the sheet.`);
+			await load();
+			await loadMeta();
+		} catch (e) {
+			syncMsg = e instanceof Error ? e.message : String(e);
+		} finally {
+			syncing = false;
+		}
+	}
+	let syncing = $state(false);
+	let syncMsg = $state('');
+
 	const val = (v: string | null, f: string) =>
 		v === null || v === '' ? '—' : f === 'alive' ? (v === '1' ? t('是', 'Yes') : t('否', 'No')) : v;
 </script>
@@ -94,6 +113,19 @@
 <svelte:head>
 	<title>{t('Listing 管理 — Temu 管理', 'Listings — Temu management')}</title>
 </svelte:head>
+
+{#if tm.meta && !tm.meta.specs_on}
+	<div class="banner">
+		{t('尺寸和重量现在只存在这台电脑上，同事看不到。', 'Sizes and weights are only on this computer; coworkers can\'t see them. ')}
+		<a href="/temu_management/settings">{t('设置“写回表格”', 'Set up "write back to the sheet"')}</a>{t('后，会存进 Google 表格的 Listing Specs 标签页，大家共用。', ' to keep them in the Google Sheet\'s Listing Specs tab, shared by everyone.')}
+	</div>
+{:else if tm.meta?.specs_pending}
+	<div class="banner">
+		{t(`${tm.meta.specs_pending} 个 listing 的修改还没写入表格。`, `${tm.meta.specs_pending} listing edits aren't in the sheet yet. `)}
+		<button class="btn btn-ghost" style="padding:2px 10px" disabled={syncing} onclick={syncNow}>{syncing ? t('同步中…', 'Syncing…') : t('现在同步', 'Sync now')}</button>
+	</div>
+{/if}
+{#if syncMsg}<div class="banner">{syncMsg}</div>{/if}
 
 <div class="toolbar">
 	<span class="seg" role="radiogroup" aria-label={t('范围', 'Scope')}>
@@ -171,7 +203,9 @@
 					</td>
 					<td class="nowrap small">
 						{#if saving[l.id] === 'saving'}<span class="text-muted">{t('保存中…', 'Saving…')}</span>
-						{:else if saving[l.id] === 'saved'}<span class="tag tag-green">{t('已保存', 'Saved')}</span>
+						{:else if saving[l.id] === 'synced'}<span class="tag tag-green" title={t('已存入表格 Listing Specs', 'Saved to the sheet (Listing Specs)')}>{t('已写入表格', 'In sheet')}</span>
+						{:else if saving[l.id] === 'off'}<span class="tag tag-green">{t('已保存', 'Saved')}</span>
+						{:else if saving[l.id] === 'pending' || l.spec_dirty}<span class="tag tag-amber" title={t('已存在本机，下次同步时写入表格', 'Saved on this computer; goes to the sheet on the next sync')}>{t('待写入表格', 'Not in sheet yet')}</span>
 						{:else if saving[l.id]}<span class="tag tag-red" title={saving[l.id]}>{t('没保存', 'Not saved')}</span>{/if}
 						<button class="btn btn-ghost" style="padding:2px 8px;font-size:12px" onclick={() => showHistory(l)}>{t('记录', 'History')}</button>
 						{#if !missing(l)}<a class="btn btn-ghost" style="padding:2px 8px;font-size:12px" href="/temu_management/packing?listing={l.id}">{t('装箱', 'Pack')}</a>{/if}
@@ -185,7 +219,7 @@
 									<thead><tr><th>{t('时间', 'When')}</th><th>{t('字段', 'Field')}</th><th>{t('原值', 'Old')}</th><th>{t('新值', 'New')}</th></tr></thead>
 									<tbody>
 										{#each history.edits as e}
-											<tr><td>{stamp(e.at)}</td><td>{fieldName(e.field)}</td><td>{val(e.old, e.field)}</td><td>{val(e.new, e.field)}</td></tr>
+											<tr><td>{stamp(e.at)}{#if e.source === 'sheet'} <span class="tag tag-neutral">{t('来自表格', 'from sheet')}</span>{/if}</td><td>{fieldName(e.field)}</td><td>{val(e.old, e.field)}</td><td>{val(e.new, e.field)}</td></tr>
 										{/each}
 									</tbody>
 								</table>

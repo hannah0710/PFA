@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from pfa_tools.core.config import tool_dir
 from pfa_tools.core.i18n import tr
 
-GROUPS_EN = {"数据来源": "Data sources", "补货": "Replenishment", "装箱": "Packing", "拉数": "Pulling"}
+GROUPS_EN = {"表格同步": "Sheet sync", "数据来源": "Data sources", "补货": "Replenishment", "装箱": "Packing", "拉数": "Pulling"}
 
 
 def _f(default, label: str, help: str, group: str, ge=None, le=None, unit: str = "", en: tuple[str, str] = ("", "")):
@@ -41,6 +41,18 @@ class Settings(BaseModel):
     order_days: int = _f(
         45, "读取最近几天的 my168 订单", "每次拉取读这么多天内创建的订单（已读过且已发货的订单不再重读）。", "数据来源", 7, 365, "天",
         en=("my168 orders to read", "Each pull reads orders created within this many days (orders already read and shipped are not re-read)."),
+    )
+    specs_url: str = _f(
+        "", "尺寸重量写回表格：Apps Script 网址", "表格里“Listing Specs”标签页是尺寸重量的唯一来源。按设置页的步骤部署 Apps Script，把网页应用网址贴在这里。留空 = 只存本机。", "表格同步",
+        en=("Sizes & weights to the sheet: Apps Script URL", "The sheet's 'Listing Specs' tab is the one source of truth for sizes and weights. Deploy the Apps Script (steps on this page) and paste its web app URL here. Empty = this computer only."),
+    )
+    specs_token: str = _f(
+        "", "Apps Script 密钥", "和脚本里 TOKEN 一样的那串字。每个用这个工具的人都填同一个。", "表格同步",
+        en=("Apps Script secret", "The same string as TOKEN in the script. Everyone using the tool enters the same one."),
+    )
+    user_name: str = _f(
+        "", "你的名字", "写进表格的“Updated by”和修改记录，方便知道是谁改的。", "表格同步",
+        en=("Your name", "Written to the sheet's 'Updated by' and change log, so it's clear who changed what."),
     )
     demand_window: int = _f(
         30, "按几天的销量算", "7 或 30：用 my168 上近 7 天还是近 30 天的 Temu 订单，按发货仓分别算每天要发多少件。", "补货", 7, 30, "天",
@@ -97,6 +109,10 @@ class Settings(BaseModel):
         if value not in (7, 30):
             raise ValueError(tr("只能是 7 或 30", "Must be 7 or 30"))
         return value
+
+    @property
+    def specs_on(self) -> bool:
+        return bool(self.specs_url.strip() and self.specs_token.strip())
 
     @property
     def limits(self):

@@ -62,6 +62,7 @@ export function applySaved(saved: Listing, fields: (keyof Listing)[]): void {
 	if (!l) return;
 	for (const f of fields) (l as unknown as Record<string, unknown>)[f] = saved[f];
 	l.updated_at = saved.updated_at;
+	l.spec_dirty = saved.spec_dirty;
 	const lb = l.weight_lb, oz = l.weight_oz;
 	l.weight_total_lb = lb === null && oz === null ? null : (lb ?? 0) + (oz ?? 0) / 16;
 }
