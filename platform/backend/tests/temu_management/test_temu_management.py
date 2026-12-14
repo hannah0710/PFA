@@ -493,3 +493,109 @@ def test_pictures_from_sheet_then_my168():
     # A later sync without a picture keeps the one already stored.
     store.sync_catalog(_wb())
     assert next(p for p in store.products() if p["sku"] == "DBW550GE")["image_url"] == "https://res.pfa.com/a.jpg"
+
+
+# --- sizes & weights in the sheet (Apps Script) ----------------------------------------------
+
+from pfa_tools.tools.temu_management import service, specs  # noqa: E402
+from pfa_tools.tools.temu_management import settings as settings_mod  # noqa: E402
+
+
+class FakeScript:
+    """The Apps Script web app: the Listing Specs tab in memory."""
+
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+        self.log: list[dict] = []
+        self.up = True
+
+    def __call__(self, request):
+        import json as _json
+        import httpx
+
+        if not self.up:
+            return httpx.Response(503, text="down")
+        if request.method == "GET":
+            ok = request.url.params.get("token") == "s3cret"
+            return httpx.Response(200, json={"ok": ok, "rows": list(self.rows.values())} if ok else {"ok": False, "error": "bad token"})
+        body = _json.loads(request.content)
+        if body["token"] != "s3cret":
+            return httpx.Response(200, json={"ok": False, "error": "bad token"})
+        for r in body["rows"]:
+            self.rows[r["Key"]] = r
+        self.log += body["log"]
+        return httpx.Response(200, json={"ok": True, "written": len(body["rows"])})
+
+
+@pytest.fixture
+def script(monkeypatch, tmp_path):
+    import httpx
+
+    fake = FakeScript()
+    real = httpx.Client
+    monkeypatch.setattr(specs.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(fake), **{k: v for k, v in kw.items() if k != "transport"}))
+    monkeypatch.setattr(settings_mod, "_path", lambda: tmp_path / "settings.json")
+    settings_mod.save(Settings(specs_url="https://script.google.com/macros/s/x/exec", specs_token="s3cret", user_name="Hannah"))
+    store.sync_catalog(_wb())
+    return fake
+
+
+def test_page_edit_is_written_to_the_sheet(script):
+    from pfa_tools.api.main import create_app
+
+    client = TestClient(create_app())
+    lid = store.listings()[0]["id"]
+    res = client.patch(f"/api/temu_management/listings/{lid}", json={"length_in": 8, "weight_oz": 5})
+    assert res.json()["sheet"] == "synced"
+    row = script.rows["temu:173349175097285"]
+    assert (row["L (in)"], row["Weight oz"], row["Updated by"], row["Listing"]) == (8.0, 5.0, "Hannah", "Dove GE *3")
+    assert {(e["Field"], e["New"]) for e in script.log} == {("L (in)", 8.0), ("Weight oz", 5.0)}
+    assert store.listing(lid)["spec_dirty"] is False
+
+
+def test_offline_edit_waits_for_the_next_sync(script):
+    from pfa_tools.api.main import create_app
+
+    client = TestClient(create_app())
+    lid = [l for l in store.listings() if l["name"] == "Dove Mix"][0]["id"]
+    script.up = False
+    assert client.patch(f"/api/temu_management/listings/{lid}", json={"height_in": 3}).json()["sheet"] == "pending"
+    assert store.listing(lid)["spec_dirty"] is True
+    script.up = True
+    out = service.sync_specs()
+    assert out["pushed"] == 1 and store.listing(lid)["spec_dirty"] is False
+    assert script.rows["item:DBW550GE+DBW550PL|Dove Mix"]["H (in)"] == 3.0
+
+
+def test_sheet_wins_on_sync_and_keeps_unsynced_edits(script):
+    service.push_all()
+    ge = [l for l in store.listings() if l["name"] == "Dove GE *3"][0]
+    mix = [l for l in store.listings() if l["name"] == "Dove Mix"][0]
+    # A coworker types numbers straight into the sheet.
+    script.rows["temu:173349175097285"].update({"L (in)": "9.5", "Weight lb": 2, "Note": "measured"})
+    script.rows["item:DBW550GE+DBW550PL|Dove Mix"].update({"W (in)": 4})
+    # …while this copy has an edit to Dove Mix it couldn't send yet.
+    store.update_listing(mix["id"], {"width_in": 7})
+    script.up = True
+    with specs.Client("https://script.google.com/macros/s/x/exec", "s3cret") as c:
+        applied = store.apply_specs(c.fetch())
+    assert applied["updated"] == 1
+    got = store.listing(ge["id"])
+    assert (got["length_in"], got["weight_lb"], got["note"], got["spec_dirty"]) == (9.5, 2.0, "measured", False)
+    assert store.listing(mix["id"])["width_in"] == 7.0  # unsynced local edit not overwritten
+    assert store.edits(ge["id"])[0]["source"] == "sheet"
+
+
+def test_renamed_listing_falls_back_to_number(script):
+    store.update_listing(store.listings()[2]["id"], {"note": "x"})
+    service.sync_specs()
+    row = script.rows.pop("item:OS140-W + DBW550PL*2|OS mix")
+    script.rows["item:old|old"] = {**row, "Key": "item:old|old", "Note": "from sheet"}
+    store.apply_specs(list(script.rows.values()))
+    assert store.listings()[2]["note"] == "from sheet"
+
+
+def test_bad_secret_is_explained(script):
+    settings_mod.save(Settings(specs_url="https://script.google.com/macros/s/x/exec", specs_token="nope"))
+    with pytest.raises(specs.SpecsError):
+        service.sync_specs()

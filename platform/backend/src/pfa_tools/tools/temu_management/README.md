@@ -19,7 +19,7 @@ For the Temu SKUs and listings:
 | SKUs, listings | Google Sheet "Temu选品" (Summary + Listing tabs), read as CSV export | none — the sheet is link-shared, read only |
 | Stock | my168.com online stock (`OnlineStocks/OnlineStockPaged`) | attended my168 login |
 | Sales | my168.com online orders (`OnlineOrders/OnlineOrderPaged` + `OnlineOrderGet`) | same |
-| Size, weight, note | entered on the listings page | — |
+| Size, weight, note | the sheet's **Listing Specs** tab (written by the tool through an Apps Script), mirrored locally | the script's secret |
 | Pictures | the Product Info tab's SKU cells (each links to its res.pfa.com picture), read as a one-tab xlsx export since CSV drops links; else my168's stock `imagePath` | none |
 
 The sheet link and the tabs' gids (Summary, Listing, and the picture tab) are in 设置.
@@ -75,6 +75,26 @@ used by a live listing (or by none) get suggestions.
 Listing sales are matched by Temu SKU ID; listings without one in the sheet
 show "—". Temu SKU IDs that had orders but no listing are listed on the stock
 page so the sheet can be completed.
+
+## Sizes and weights in the sheet (`specs.py`, `apps_script/Code.gs`)
+
+So every copy of the tool shows the same numbers, sizes, weights and notes
+live in two tabs the tool adds to the sheet (existing tabs are untouched):
+**Listing Specs** (one row per listing, the source of truth) and **Listing
+Spec Log** (one row per change, with who made it). The tool's own access to
+the sheet is read only, so it writes through `apps_script/Code.gs`, deployed
+on the sheet as a web app ("execute as me", "anyone") and guarded by a shared
+secret; URL, secret and your name are in 设置 → 表格同步, where the steps and the
+script are shown.
+
+- An edit on the listings page is saved locally and written to the sheet at
+  once; if that fails it is marked "待写入表格" and written on the next sync.
+- Every sync writes pending edits, then reads Listing Specs back — the sheet
+  wins, so numbers typed straight into the tab arrive too (logged as
+  "来自表格"). A pending local edit is never overwritten by the read.
+- Rows are keyed `temu:<Temu SKU ID>`, or `item:<ITEM NO.>|<name>` without
+  one, falling back to `#` when a name changed.
+- First setup: "把现有尺寸重量全部写入表格" writes every listing once.
 
 ## Multi-set packing (`packing.py`)
 

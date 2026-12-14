@@ -10,7 +10,9 @@ from pydantic import ValidationError
 from pfa_tools.core import jobs
 from pfa_tools.core.i18n import field, tr
 from pfa_tools.integrations.my168.auth import sessions
-from pfa_tools.tools.temu_management import catalog, export, packing, service, sheet, store
+from pathlib import Path
+
+from pfa_tools.tools.temu_management import catalog, export, packing, service, sheet, specs, store
 from pfa_tools.tools.temu_management import settings as settings_mod
 from pfa_tools.tools.temu_management.settings import Settings
 
@@ -27,6 +29,8 @@ def meta() -> dict:
         "running": running.as_dict() if running else None,
         "db_path": str(store.path()),
         "sheet_url": s.sheet_url,
+        "specs_on": s.specs_on,
+        "specs_pending": sum(1 for l in store.listings() if l["in_sheet"] and l["spec_dirty"]),
         "settings_groups": [
             {"group": field(fields[0][1])["group"], "fields": [{"name": n, **field(meta)} for n, meta in fields]}
             for _, fields in settings_mod.fields_by_group()
@@ -78,11 +82,40 @@ def job_status(job_id: str) -> dict:
 @router.patch("/listings/{listing_id}")
 def edit_listing(listing_id: int, body: dict = Body(...)) -> dict:
     try:
-        return store.update_listing(listing_id, body)
+        listing, changes = store.edit_listing(listing_id, body)
     except KeyError:
         raise HTTPException(404, tr(f"没有这个 listing：{listing_id}", f"No such listing: {listing_id}"))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    status = service.after_edit(listing, changes)
+    return {**(store.listing(listing_id) or listing), "sheet": status}
+
+
+@router.post("/specs/push-all")
+def specs_push_all() -> dict:
+    """Write every listing's size and weight to the sheet's Listing Specs tab."""
+    try:
+        return service.push_all()
+    except specs.SpecsError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:
+        raise HTTPException(502, tr(f"写入表格失败：{exc}", f"Writing to the sheet failed: {exc}"))
+
+
+@router.post("/specs/sync")
+def specs_sync() -> dict:
+    try:
+        return service.sync_specs()
+    except specs.SpecsError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:
+        raise HTTPException(502, tr(f"和表格同步失败：{exc}", f"Syncing with the sheet failed: {exc}"))
+
+
+@router.get("/specs/script")
+def specs_script() -> dict:
+    """The Apps Script to paste into the sheet."""
+    return {"code": (Path(__file__).parent / "apps_script" / "Code.gs").read_text(encoding="utf-8")}
 
 
 @router.get("/listings/{listing_id}/pack")
