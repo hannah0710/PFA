@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field, field_validator
 from pfa_tools.core.config import tool_dir
 from pfa_tools.core.i18n import tr
 
-GROUPS_EN = {"表格同步": "Sheet sync", "数据来源": "Data sources", "补货": "Replenishment", "装箱": "Packing", "拉数": "Pulling"}
+GROUPS_EN = {"表格同步": "Sheet sync", "数据来源": "Data sources", "补货": "Replenishment", "装箱": "Packing", "拉数": "Pulling",
+             "面单": "Labels", "分仓": "Warehouses"}
 
 
 def _f(default, label: str, help: str, group: str, ge=None, le=None, unit: str = "", en: tuple[str, str] = ("", "")):
@@ -103,6 +104,45 @@ class Settings(BaseModel):
         en=("Pull concurrency", "Requests sent at once; 5–8 is steady."),
     )
 
+    shop_name: str = _f(
+        "Temu_TopBrand4Less_BayArea", "my168 店铺名",
+        "订单导入模板的 Shop Name，必须和 my168「My Shops」里的名字一模一样。", "面单",
+        en=("my168 shop name", "The order template's Shop Name; must match the name under my168 \"My Shops\" exactly."),
+    )
+    label_buffer_cm: float = _f(
+        3.0, "面单尺寸每边加", "按 listing 真实尺寸算出 N 套的叠法后，每条边再加这么多，作为买面单的尺寸。", "面单", 0, 20, "cm",
+        en=("Label size: add to each side", "Added to every side of the N sets' stack (from the listings' real sizes) for the label."),
+    )
+    label_weight_threshold_g: int = _f(
+        1000, "重量分档线", "货重低于它加「轻件 buffer」，否则加「重件 buffer」。", "面单", 0, 50000, "g",
+        en=("Weight tier at", "Goods lighter than this get the light buffer, else the heavy buffer."),
+    )
+    label_weight_light_g: int = _f(50, "轻件重量 buffer", "", "面单", 0, 2000, "g", en=("Light weight buffer", ""))
+    label_weight_heavy_g: int = _f(100, "重件重量 buffer", "", "面单", 0, 2000, "g", en=("Heavy weight buffer", ""))
+    label_inch_step: float = _f(
+        0.1, "面单英寸取整", "面单长宽高向上取整到这个步长（1 = 整英寸）。", "面单", 0.01, 1, "in",
+        en=("Label inch step", "Label sides are rounded up to this step (1 = whole inches)."),
+    )
+    label_oz_step: float = _f(
+        1.0, "面单盎司取整", "面单重量向上取整到这个步长（1 = 整盎司，面单按整数 lb + 整数 oz 填）。", "面单", 0.01, 16, "oz",
+        en=("Label ounce step", "The label weight is rounded up to this step (1 = whole ounces: labels take whole lb + whole oz)."),
+    )
+    warehouses: str = _f(
+        "NJ(Heller)=40.52,-74.39; CA=34.00,-118.22", "发货仓及坐标",
+        "名字=纬度,经度，用分号隔开，名字和 my168 的仓库名一致。仓库可发 = 电商可用 + 批发可用；只有一个仓够就发它，几个仓都够就选离收件州最近的。", "分仓",
+        en=("Warehouses and locations", "name=lat,lon separated by semicolons; names as in my168. A warehouse can ship "
+            "its retail + wholesale available; if only one has enough it ships, if several do the nearest to the recipient's state."),
+    )
+
+    @field_validator("warehouses")
+    @classmethod
+    def _check_wh(cls, value: str) -> str:
+        parse_warehouses(value)
+        return value
+
+    def warehouse_points(self) -> dict[str, tuple[float, float]]:
+        return parse_warehouses(self.warehouses)
+
     @field_validator("demand_window")
     @classmethod
     def _window(cls, value: int) -> int:
@@ -131,6 +171,23 @@ class Settings(BaseModel):
         if not value.isdigit():
             raise ValueError(tr("gid 应该是数字", "A gid is a number"))
         return value
+
+
+def parse_warehouses(text: str) -> dict[str, tuple[float, float]]:
+    out: dict[str, tuple[float, float]] = {}
+    for part in text.split(";"):
+        if not part.strip():
+            continue
+        try:
+            name, coords = part.split("=", 1)
+            lat, lon = (float(x) for x in coords.split(","))
+        except ValueError:
+            raise ValueError(tr(f"看不懂「{part.strip()}」，格式是 名字=纬度,经度",
+                                f"Can't read \"{part.strip()}\"; the format is name=lat,lon"))
+        out[name.strip()] = (lat, lon)
+    if not out:
+        raise ValueError(tr("至少要有一个仓库", "At least one warehouse is needed"))
+    return out
 
 
 def fields_by_group() -> list[tuple[str, list[tuple[str, dict]]]]:

@@ -14,6 +14,8 @@
     ./pfa temu sync                   read the Temu Google Sheet (SKUs + listings)
     ./pfa temu pull                   sheet, then log in to my168: stock + Temu orders
     ./pfa temu show                   print the latest pull's suggestions
+    ./pfa temu batch FILE             load a TEMU order export for shipping, print its labels
+    ./pfa temu my168-products         compare the listings with my168's products
     ./pfa restock run                 log in, pull the restock report, write Excel + HTML
     ./pfa restock run --replay DIR    recompute a saved day's raw/ folder
 """
@@ -360,6 +362,34 @@ def temu_show() -> None:
             typer.echo(f"  {row['sku']:<14} {a['text']}")
     for w in r["pull"]["warnings"]:
         typer.echo(f"  ! {w}")
+
+
+@temu.command("batch")
+def temu_batch(path: Path) -> None:
+    """Load a TEMU order export as a shipping batch and print each label."""
+    from pfa_tools.tools.temu_management.shipping import service
+
+    batch = service.create_batch(path.read_bytes(), path.name)
+    typer.echo(f"batch {batch.id}: {len(batch.orders)} orders")
+    for o in batch.orders:
+        lines = ", ".join(f"{l.sku_id}×{l.quantity}" for l in o.lines)
+        p = o.package
+        size = p.problem or f"{p.length_in}×{p.width_in}×{p.height_in} in, {p.weight_oz} oz"
+        typer.echo(f"  {o.order_id}  {o.state:3}  {lines}  {size}")
+
+
+@temu.command("my168-products")
+def temu_my168_products() -> None:
+    """Compare the listings that have a Temu SKU ID with my168's products."""
+    from pfa_tools.tools.temu_management.shipping import service
+
+    out = service.check_products()
+    counts: dict[str, int] = {}
+    for r in out["rows"]:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+        if r["status"] != "exists":
+            typer.echo(f"  {r['status']:9} {r['sku_id']}  {r['item_no']}  {r['problem']}")
+    typer.echo(counts)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from pfa_tools.tools.fulfillment.api import router as fulfillment_router
 from pfa_tools.tools.pfacom.api import router as pfacom_router
 from pfa_tools.tools.restock.api import router as restock_router
 from pfa_tools.tools.temu_management.api import router as temu_router
+from pfa_tools.tools.temu_management.shipping.api import router as temu_shipping_router
 from pfa_tools.tools.transit.api import router as transit_router
 
 
@@ -24,6 +25,7 @@ def create_app(frontend: Path = FRONTEND_BUILD) -> FastAPI:
     app.include_router(transit_router)
     app.include_router(pfacom_router)
     app.include_router(temu_router)
+    app.include_router(temu_shipping_router)
 
     @app.get("/api/health")
     def health() -> dict:

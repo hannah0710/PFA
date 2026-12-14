@@ -36,6 +36,9 @@ class Limits:
     max_length_in: float = 108.0
     max_length_girth_in: float = 165.0
     max_weight_lb: float = 150.0
+    #: Each outer side is rounded up to a multiple of this (inches). Carriers
+    #: measure whole inches; a label bought with a buffer already in uses 0.1.
+    step_in: float = 1.0
 
 
 @dataclass
@@ -43,21 +46,27 @@ class Parcel:
     sets: int
     grid: tuple[int, int, int]          # how many sets along L, W, H of the parcel
     set_turned: tuple[float, float, float]  # the set's dimensions along the parcel's L, W, H
-    length: int
-    width: int
-    height: int
+    length: float
+    width: float
+    height: float
     actual_lb: float
     dim_lb: float
     billable_lb: int
     spare_slots: int
-    length_girth: int
+    length_girth: float
 
     def as_dict(self) -> dict:
         return asdict(self)
 
 
+def _round_up(x: float, step: float):
+    if step == 1:
+        return math.ceil(x - 1e-9)
+    return round(math.ceil(x / step - 1e-9) * step, 4)
+
+
 def _parcel(n: int, dims: tuple[float, float, float], grid: tuple[int, int, int], weight: float, lim: Limits) -> Parcel:
-    outer = [math.ceil(g * d + lim.padding_in - 1e-9) for g, d in zip(grid, dims)]
+    outer = [_round_up(g * d + lim.padding_in, lim.step_in) for g, d in zip(grid, dims)]
     # Name the sides by size: L the longest.
     order = sorted(range(3), key=lambda i: -outer[i])
     l, w, h = (outer[i] for i in order)
@@ -67,7 +76,7 @@ def _parcel(n: int, dims: tuple[float, float, float], grid: tuple[int, int, int]
         sets=n, grid=tuple(grid[i] for i in order), set_turned=tuple(dims[i] for i in order),
         length=l, width=w, height=h, actual_lb=round(actual, 3), dim_lb=round(dim, 2),
         billable_lb=math.ceil(max(actual, dim) - 1e-9), spare_slots=grid[0] * grid[1] * grid[2] - n,
-        length_girth=l + 2 * (w + h),
+        length_girth=round(l + 2 * (w + h), 4),
     )
 
 

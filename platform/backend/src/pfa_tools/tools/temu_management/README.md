@@ -10,7 +10,9 @@ For the Temu SKUs and listings:
   gives it a Temu SKU ID** (there is no live checkbox);
 - how to pack several sets of one listing for one customer at the lowest
   billable weight (多套装箱估算);
-- the Temu orders themselves.
+- the Temu orders themselves;
+- shipping new Temu orders through my168 (发货 → my168) and creating the
+  listings' my168 products (my168 商品) — see "Shipping" below.
 
 ## Where the data comes from
 
@@ -108,6 +110,55 @@ length + girth, weight), the sets are split evenly over the fewest parcels
 that fit. The page also shows the billable weight of one waybill per set, for
 comparison. Divisor (139 UPS / FedEx, 166 USPS), allowance, box weight and
 limits are in 设置 → 装箱.
+
+## Shipping: TEMU orders → my168 (`shipping/`, pages `/temu_management/shipping`, `/temu_management/my168`)
+
+The steps a batch of TEMU orders goes through (`shipping/service.py`):
+
+1. **Upload** the TEMU order export (xlsx / csv; the header row is the one
+   with `Order ID`). Orders are grouped by Order ID; cancelled lines and lines
+   with nothing left to ship are dropped.
+2. **Label size** (`shipping/label_size.py`), from each line's listing (by Temu
+   SKU ID) and its real per-set size and weight entered on the Listings page:
+   N sets are packed by `packing.best` (as the multi-set page does), then the
+   label gets `label_buffer_cm` on every side and a weight buffer of
+   `label_weight_light_g` / `label_weight_heavy_g` (goods under / over
+   `label_weight_threshold_g`), rounded up to `label_inch_step` in and
+   `label_oz_step` oz (`Limits.step_in`; the packing page keeps whole inches).
+   The weight defaults to whole ounces and is shown, and listed for buying,
+   as whole pounds plus ounces (46 oz → 2 lb 14 oz), as the label form takes it.
+   Several listings in one order: each one's block, joined side by side, then
+   the buffers. A listing without a weight falls back to my168's piece weights.
+3. **Read my168**: the shop's products (`OnlineProductPaged`: number = Temu
+   SKU ID, subs = retail SKUs × units), which orders my168 already has
+   (`OnlineOrderGetByNumber`; those are shown as such, take no stock and are
+   left off the label purchase list), and the stock (`source.read_stock`).
+4. **Warehouse** (`shipping/warehouse.py`): a warehouse can ship a retail SKU
+   from its retail + wholesale available. Only one has enough for the whole
+   order → that one; several → the nearest to the recipient's state (centroids,
+   `warehouses` in settings); none → flagged. Oldest orders take stock first.
+5. Download the **label purchase list** (one sheet per warehouse), buy the
+   labels on TEMU, upload the **merged label PDF** and a second export (with
+   tracking numbers). Each PDF page is matched to an order by tracking number.
+6. **Submit**: the ready orders are written into the customer's own import
+   template, downloaded each time (`OnlineOrderCustomExcelTemplateDownload`;
+   my168 refuses a look-alike workbook with "1001: Order Excel format error",
+   see `shipping/my168_template.py`), and imported (`OnlineOrderImport`;
+   rejected rows come back in a file), then
+   their label pages as one PDF (`waybill.pfa.com/Waybills/WaybillImport`,
+   matched by tracking number). Orders my168 already has are not imported
+   twice. **Send to warehouse** = `OnlineOrderConfirm`.
+
+**my168 商品** (`shipping/products.py`): the listings with a Temu SKU ID
+against my168's products — missing / exists / differs / can't read (the
+catalog's warning) — and creating the ticked missing ones with
+`OnlineProductAdd` (number = Temu SKU ID, subs = `<ITEM NO.>-A` × units,
+named `OS140-K-3` / `(A+B)-2` like the existing ones). Differences are only
+shown, never changed.
+
+Batches are JSON under `~/.pfa-tools/temu_management/batches/<id>/` with the
+uploaded files; the last products check is `my168_products.json`. Jobs run
+under the tool name `temu_shipping`.
 
 ## Storage
 

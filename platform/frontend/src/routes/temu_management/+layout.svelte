@@ -12,6 +12,8 @@
 		{ href: '/temu_management/listings', label: t('Listing 管理', 'Listings') },
 		{ href: '/temu_management/orders', label: t('Temu 订单', 'Temu orders') },
 		{ href: '/temu_management/packing', label: t('多套装箱估算', 'Multi-set packing') },
+		{ href: '/temu_management/shipping', label: t('发货 → my168', 'Shipping → my168') },
+		{ href: '/temu_management/my168', label: t('my168 商品', 'my168 products') },
 		{ href: '/temu_management/settings', label: t('设置', 'Settings') }
 	]);
 
