@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from pfa_tools.core import jobs
 from pfa_tools.core.i18n import field, tr
 from pfa_tools.integrations.my168.auth import sessions
-from pfa_tools.tools.temu_management import catalog, export, service, sheet, store
+from pfa_tools.tools.temu_management import catalog, export, packing, service, sheet, store
 from pfa_tools.tools.temu_management import settings as settings_mod
 from pfa_tools.tools.temu_management.settings import Settings
 
@@ -83,6 +83,25 @@ def edit_listing(listing_id: int, body: dict = Body(...)) -> dict:
         raise HTTPException(404, tr(f"没有这个 listing：{listing_id}", f"No such listing: {listing_id}"))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.get("/listings/{listing_id}/pack")
+def pack(listing_id: int, sets: int = 1) -> dict:
+    """How to pack `sets` sets of this listing for the least billable weight."""
+    l = store.listing(listing_id)
+    if l is None:
+        raise HTTPException(404, tr(f"没有这个 listing：{listing_id}", f"No such listing: {listing_id}"))
+    size = (l["length_in"], l["width_in"], l["height_in"])
+    if any(d is None or d <= 0 for d in size) or (l["weight_lb"] is None and l["weight_oz"] is None):
+        raise HTTPException(400, tr("这个 listing 还没填完整的尺寸和重量，请先在 Listing 管理里填写。",
+                                    "This listing has no full size and weight yet; fill them in on the Listings page first."))
+    if not 1 <= sets <= 500:
+        raise HTTPException(422, tr("套数要在 1–500 之间", "Sets must be between 1 and 500"))
+    weight = (l["weight_lb"] or 0) + (l["weight_oz"] or 0) / 16
+    try:
+        return packing.plan(sets, size, weight, settings_mod.load().limits)
+    except ValueError as exc:
+        raise HTTPException(422, tr(f"装不了：{exc}", f"Cannot pack: {exc}"))
 
 
 @router.get("/listings/{listing_id}/edits")

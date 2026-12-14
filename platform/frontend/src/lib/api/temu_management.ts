@@ -136,6 +136,43 @@ export interface Order {
 	lines: OrderLine[];
 }
 
+export interface Parcel {
+	sets: number;
+	/** how many sets along the parcel's L, W, H */
+	grid: [number, number, number];
+	/** the set's own dimensions along the parcel's L, W, H */
+	set_turned: [number, number, number];
+	length: number;
+	width: number;
+	height: number;
+	actual_lb: number;
+	dim_lb: number;
+	billable_lb: number;
+	spare_slots: number;
+	length_girth: number;
+}
+
+export interface PackPlan {
+	sets: number;
+	set_size: [number, number, number];
+	set_weight_lb: number;
+	parcels: Parcel[];
+	alternatives: Parcel[];
+	billable_lb: number;
+	actual_lb: number;
+	separately_billable_lb: number;
+	single_set: Parcel;
+	saved_lb: number;
+	limits: {
+		dim_divisor: number;
+		padding_in: number;
+		box_weight_lb: number;
+		max_length_in: number;
+		max_length_girth_in: number;
+		max_weight_lb: number;
+	};
+}
+
 export interface Edit {
 	id: number;
 	listing_id: number;
@@ -186,6 +223,7 @@ export const api = {
 	fetch: () => request<Job>('POST', `${BASE}/fetch`),
 	job: (id: string) => request<Job>('GET', `${BASE}/jobs/${id}`),
 	editListing: (id: number, changes: ListingChanges) => request<Listing>('PATCH', `${BASE}/listings/${id}`, changes),
+	pack: (id: number, sets: number) => request<PackPlan>('GET', `${BASE}/listings/${id}/pack${query({ sets })}`),
 	listingEdits: (id: number) => request<Edit[]>('GET', `${BASE}/listings/${id}/edits`),
 	settings: () => request<{ current: Settings; defaults: Settings }>('GET', `${BASE}/settings`),
 	saveSettings: (s: Settings) => request<{ current: Settings; defaults: Settings }>('PUT', `${BASE}/settings`, s),

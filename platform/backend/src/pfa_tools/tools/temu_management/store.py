@@ -3,7 +3,8 @@
 Catalog (from the Google Sheet, see sheet.py):
 - `products`: the SKUs. `in_sheet` = 0 once a sync no longer finds one.
 - `listings`: one row per listing, with what people enter on the listings page
-  (size, weight, live, note). A sheet row is matched to a stored listing by
+  (size, weight, note). A listing is live when it has a Temu SKU ID in the
+  sheet (the old `alive` column is no longer used). A sheet row is matched to a stored listing by
   Temu SKU ID, then by name + ITEM NO., then by `#` — so reordering or
   inserting rows in the sheet keeps each listing's entries with it. Listings
   gone from the sheet stay, with `in_sheet` = 0.
@@ -141,7 +142,7 @@ CREATE INDEX IF NOT EXISTS order_items_line ON order_items (line_id);
 #: Fields the listings page may change, and their types.
 EDITABLE = {
     "length_in": float, "width_in": float, "height_in": float,
-    "weight_lb": float, "weight_oz": float, "alive": bool, "note": str,
+    "weight_lb": float, "weight_oz": float, "note": str,
 }
 
 STOCK_FIELDS = (
@@ -299,7 +300,8 @@ def listings(include_removed: bool = True) -> list[dict]:
             f"SELECT * FROM listings {where} ORDER BY in_sheet DESC, listing_no, id")]
     for r in rows:
         r["components"] = json.loads(r["components"] or "[]")
-        r["alive"] = bool(r["alive"])
+        # A listing is live when the sheet gives it a Temu SKU ID.
+        r["alive"] = bool(r["temu_sku_id"])
         r["in_sheet"] = bool(r["in_sheet"])
     return rows
 

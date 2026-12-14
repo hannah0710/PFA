@@ -5,8 +5,11 @@ For the Temu SKUs and listings:
 - how much e-commerce (retail) and wholesale stock each SKU has in NJ and CA,
   how fast it sells from each, and whether a region needs stock moved from
   wholesale, a transfer from the other region, or a purchase;
-- each listing's size (L × W × H, inches), weight (lb + oz), live status and
-  sales, and how many the current stock can make;
+- each listing's size (L × W × H, inches), weight (lb + oz) and sales, and
+  how many the current stock can make. A listing is **live when the sheet
+  gives it a Temu SKU ID** (there is no live checkbox);
+- how to pack several sets of one listing for one customer at the lowest
+  billable weight (多套装箱估算);
 - the Temu orders themselves.
 
 ## Where the data comes from
@@ -16,7 +19,7 @@ For the Temu SKUs and listings:
 | SKUs, listings | Google Sheet "Temu选品" (Summary + Listing tabs), read as CSV export | none — the sheet is link-shared, read only |
 | Stock | my168.com online stock (`OnlineStocks/OnlineStockPaged`) | attended my168 login |
 | Sales | my168.com online orders (`OnlineOrders/OnlineOrderPaged` + `OnlineOrderGet`) | same |
-| Size, weight, live, note | entered on the listings page | — |
+| Size, weight, note | entered on the listings page | — |
 
 The sheet link and the two tabs' gids are in 设置. "只同步表格" reads the sheet
 alone; "刷新全部数据" reads the sheet, then my168.
@@ -69,6 +72,19 @@ used by a live listing (or by none) get suggestions.
 Listing sales are matched by Temu SKU ID; listings without one in the sheet
 show "—". Temu SKU IDs that had orders but no listing are listed on the stock
 page so the sheet can be completed.
+
+## Multi-set packing (`packing.py`)
+
+N sets of one listing are stacked as an nx × ny × nz block (all turned the
+same way, any of six turns; the top layer may be part-full). Outer size =
+block + the box allowance, each side rounded up to a whole inch; billable
+weight = max(actual, L × W × H ÷ divisor) rounded up to a pound. The block
+with the lowest billable weight wins (then smallest length + girth, then
+fewest empty slots). When no single parcel fits the limits (longest side,
+length + girth, weight), the sets are split evenly over the fewest parcels
+that fit. The page also shows the billable weight of one waybill per set, for
+comparison. Divisor (139 UPS / FedEx, 166 USPS), allowance, box weight and
+limits are in 设置 → 装箱.
 
 ## Storage
 

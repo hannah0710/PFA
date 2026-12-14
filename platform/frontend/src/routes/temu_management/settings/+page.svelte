@@ -76,7 +76,7 @@
 					{:else if typeof defaults[f.name] === 'boolean'}
 						<input id={f.name} type="checkbox" bind:checked={current[f.name] as boolean} />
 					{:else if typeof defaults[f.name] === 'number'}
-						<input id={f.name} class="input" type="number" style="width:110px" bind:value={current[f.name]} />
+						<input id={f.name} class="input" type="number" step="any" style="width:110px" bind:value={current[f.name]} />
 						<span class="small">{f.unit}</span>
 					{:else}
 						<input id={f.name} class="input" style="width:100%;max-width:620px" bind:value={current[f.name]} />

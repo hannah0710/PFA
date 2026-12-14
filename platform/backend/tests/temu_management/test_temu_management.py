@@ -1,5 +1,6 @@
 import csv
 import io
+import math
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -117,7 +118,7 @@ def test_private_sheet_is_reported(monkeypatch):
 def test_sync_keeps_entries_when_rows_move():
     store.sync_catalog(_wb())
     by_name = {l["name"]: l for l in store.listings()}
-    store.update_listing(by_name["Dove Mix"]["id"], {"length_in": 5.5, "weight_lb": 1, "weight_oz": 4, "alive": False})
+    store.update_listing(by_name["Dove Mix"]["id"], {"length_in": 5.5, "weight_lb": 1, "weight_oz": 4})
     store.update_listing(by_name["Dove GE *3"]["id"], {"note": "box A"})
     # Someone inserts a row at the top and renumbers.
     moved = [LISTING[0], ["1", "1", "", "New one", "OS140-W", "", "", "1", "", "", "", "", "same *1"]] + [
@@ -127,7 +128,7 @@ def test_sync_keeps_entries_when_rows_move():
     after = {l["name"]: l for l in store.listings()}
     assert after["Dove Mix"]["id"] == by_name["Dove Mix"]["id"]
     assert after["Dove Mix"]["listing_no"] == 3
-    assert (after["Dove Mix"]["length_in"], after["Dove Mix"]["weight_oz"], after["Dove Mix"]["alive"]) == (5.5, 4.0, False)
+    assert (after["Dove Mix"]["length_in"], after["Dove Mix"]["weight_oz"]) == (5.5, 4.0)
     assert after["Dove GE *3"]["note"] == "box A"
 
 
@@ -147,10 +148,10 @@ def test_edits_are_logged_once_per_change():
     lid = store.listings()[0]["id"]
     store.update_listing(lid, {"length_in": 5})
     store.update_listing(lid, {"length_in": 5})
-    store.update_listing(lid, {"length_in": None, "alive": False})
+    store.update_listing(lid, {"length_in": None, "note": "x"})
     edits = store.edits(lid)
     assert [(e["field"], e["old"], e["new"]) for e in reversed(edits)] == [
-        ("length_in", None, "5.0"), ("length_in", "5.0", None), ("alive", "1", "0"),
+        ("length_in", None, "5.0"), ("length_in", "5.0", None), ("note", "", "x"),
     ]
 
 
@@ -159,6 +160,8 @@ def test_update_rejects_unknown_fields_and_negatives():
     lid = store.listings()[0]["id"]
     with pytest.raises(ValueError):
         store.update_listing(lid, {"name": "x"})
+    with pytest.raises(ValueError):  # live comes from the Temu SKU ID now
+        store.update_listing(lid, {"alive": False})
     with pytest.raises(ValueError):
         store.update_listing(lid, {"weight_lb": -1})
     with pytest.raises(KeyError):
@@ -182,7 +185,7 @@ def test_migrates_a_version_1_database(tmp_path):
     db.commit()
     db.close()
     [l] = store.listings()
-    assert (l["id"], l["listing_no"], l["length_in"], l["alive"], l["note"]) == (7, 7, 6.0, False, "n")
+    assert (l["id"], l["listing_no"], l["length_in"], l["alive"], l["note"]) == (7, 7, 6.0, False, "n")  # no Temu ID
     assert [e["field"] for e in store.edits(7)] == ["length_in"]
     store.sync_catalog(_wb(listing=[LISTING[0], ["1", "2", "", "Dove Mix", "DBW550GE+DBW550PL", "", "Dove", "2"]]))
     [l] = [x for x in store.listings() if x["in_sheet"]]
@@ -316,8 +319,7 @@ def _line(shop_sku, qty, items):
 
 
 def test_compute_sales_by_region_and_listing():
-    store.sync_catalog(_wb())
-    store.update_listing([l for l in store.listings() if l["name"] == "OS mix"][0]["id"], {"alive": False})
+    store.sync_catalog(_wb())  # only "Dove GE *3" has a Temu SKU ID, so only it is live
     stock = [
         {"retail_sku": "DBW550GE-A", "warehouse": "NJ(Heller)", "retail_available": 10, "wholesale_available": 120},
         {"retail_sku": "DBW550PL-A", "warehouse": "NJ(Heller)", "retail_available": 4},
@@ -344,7 +346,8 @@ def test_compute_sales_by_region_and_listing():
     assert [u["temu_sku_id"] for u in out["unknown_listings"]] == ["555"]
     assert out["unknown_items"] == {"ZZZ-A": 1.0}
     statuses = {r["sku"]: r["status"] for r in out["skus"]}
-    assert statuses["OS140-W"] == "inactive"
+    assert statuses["OS140-W"] == "inactive" and statuses["DBW550PL"] == "inactive"
+    assert [l["alive"] for l in out["listings"]] == [True, False, False]
     assert out["orders_counted"] == 3
 
 
@@ -357,7 +360,7 @@ def test_api_edit_and_result(monkeypatch):
     store.sync_catalog(_wb())
     client = TestClient(create_app())
     lid = store.listings()[1]["id"]
-    res = client.patch(f"/api/temu_management/listings/{lid}", json={"weight_lb": 2, "weight_oz": 8, "alive": False})
+    res = client.patch(f"/api/temu_management/listings/{lid}", json={"weight_lb": 2, "weight_oz": 8, "note": "n"})
     assert res.status_code == 200 and res.json()["alive"] is False
     assert client.patch(f"/api/temu_management/listings/{lid}", json={"weight_lb": -2}).status_code == 422
     out = client.get("/api/temu_management/result").json()
@@ -380,8 +383,70 @@ def test_api_edit_and_result(monkeypatch):
 def test_a_selling_sku_without_stock_rows_is_out_of_stock_not_missing():
     store.sync_catalog(_wb())
     store.save_pull([], 1, 0, [])
-    orders = [_order((NOW - timedelta(days=2)).isoformat(), "NJ(Heller)", [_line("x", 1, [("DBW550PL-A", 20)])])]
+    orders = [_order((NOW - timedelta(days=2)).isoformat(), "NJ(Heller)", [_line("x", 1, [("DBW550GE-A", 20)])])]
     out = compute.compute(store.pull(), store.products(), store.listings(), orders, Settings(), NOW)
-    pl = next(r for r in out["skus"] if r["sku"] == "DBW550PL")
+    pl = next(r for r in out["skus"] if r["sku"] == "DBW550GE")
     assert pl["found"] and pl["status"] == "purchase"
     assert next(r for r in out["skus"] if r["sku"] == "OS140-W")["status"] == "missing"
+
+
+# --- packing ------------------------------------------------------------------------------
+
+from pfa_tools.tools.temu_management import packing  # noqa: E402
+
+LIM = packing.Limits()
+
+
+def test_one_set_is_its_own_box():
+    out = packing.plan(1, (10, 6, 4), 2.0, LIM)
+    [p] = out["parcels"]
+    assert (p["length"], p["width"], p["height"]) == (10, 6, 4)
+    assert p["billable_lb"] == 2  # 240 / 139 = 1.73 dim, 2 actual
+    assert out["saved_lb"] == 0
+
+
+def test_flat_boxes_stack_into_a_cube():
+    # 8 sets of 12 x 12 x 2: a stack of 8 (12x12x16) beats a 2x2x2 of flats or a row.
+    out = packing.plan(8, (12, 12, 2), 1.0, LIM)
+    [p] = out["parcels"]
+    assert sorted((p["length"], p["width"], p["height"])) == [12, 12, 16]
+    assert p["billable_lb"] == math.ceil(12 * 12 * 16 / 139)
+    assert p["spare_slots"] == 0
+
+
+def test_dim_weight_drives_the_choice_and_saves_vs_separate():
+    out = packing.plan(4, (9, 5, 3), 0.5, LIM)
+    assert out["billable_lb"] <= out["separately_billable_lb"]
+    assert out["parcels"][0]["billable_lb"] == min(p["billable_lb"] for p in [out["parcels"][0], *out["alternatives"]])
+
+
+def test_part_full_layer_is_allowed():
+    out = packing.plan(7, (4, 4, 4), 0.1, LIM)
+    p = out["parcels"][0]
+    assert p["grid"][0] * p["grid"][1] * p["grid"][2] - 7 == p["spare_slots"] < 4
+
+
+def test_too_heavy_splits_into_parcels():
+    out = packing.plan(10, (10, 10, 10), 20.0, packing.Limits(max_weight_lb=50))
+    assert [p["sets"] for p in out["parcels"]] == [2, 2, 2, 2, 2]
+    assert out["actual_lb"] == 200
+
+
+def test_padding_and_box_weight():
+    out = packing.plan(2, (10, 5, 5), 1.0, packing.Limits(padding_in=1, box_weight_lb=0.5))
+    p = out["parcels"][0]
+    assert sorted((p["length"], p["width"], p["height"])) == [6, 11, 11]
+    assert p["actual_lb"] == 2.5
+
+
+def test_pack_api(monkeypatch):
+    from pfa_tools.api.main import create_app
+
+    store.sync_catalog(_wb())
+    client = TestClient(create_app())
+    lid = store.listings()[0]["id"]
+    assert client.get(f"/api/temu_management/listings/{lid}/pack?sets=3").status_code == 400  # no size yet
+    store.update_listing(lid, {"length_in": 8, "width_in": 4, "height_in": 3, "weight_lb": 1, "weight_oz": 8})
+    res = client.get(f"/api/temu_management/listings/{lid}/pack?sets=3")
+    assert res.status_code == 200 and res.json()["set_weight_lb"] == 1.5
+    assert client.get(f"/api/temu_management/listings/{lid}/pack?sets=0").status_code == 422

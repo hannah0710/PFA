@@ -14,8 +14,8 @@
 	let r = $derived(tm.result!);
 	let shows = $derived<[Show, string][]>([
 		['all', t('全部', 'All')],
-		['alive', t('在售', 'Live')],
-		['dead', t('已下架', 'Not live')],
+		['alive', t('在售（有 Temu SKU ID）', 'Live (has Temu SKU ID)')],
+		['dead', t('未上架', 'Not live')],
 		['todo', t('缺尺寸或重量', 'Missing size or weight')],
 		['removed', t('表格里已删', 'Gone from sheet')]
 	]);
@@ -82,8 +82,8 @@
 		height_in: ['高 (in)', 'Height (in)'],
 		weight_lb: ['重量 lb', 'Weight lb'],
 		weight_oz: ['重量 oz', 'Weight oz'],
-		alive: ['在售', 'Live'],
-		note: ['备注', 'Note']
+			note: ['备注', 'Note'],
+		alive: ['在售（旧）', 'Live (old)']
 	};
 	const fieldName = (f: string) => (FIELD[f] ? t(FIELD[f][0], FIELD[f][1]) : f);
 	const val = (v: string | null, f: string) =>
@@ -118,7 +118,6 @@
 		<thead>
 			<tr>
 				<th>#</th>
-				<th>{t('在售', 'Live')}</th>
 				<th>Listing</th>
 				<th>{t('组成', 'Contents')}</th>
 				<th title={t('长 × 宽 × 高，英寸', 'Length × width × height, inches')}>{t('尺寸 L × W × H (in)', 'Size L × W × H (in)')}</th>
@@ -132,19 +131,15 @@
 		</thead>
 		<tbody>
 			{#each rows as l (l.id)}
-				<tr class:muted-row={!l.alive} style="vertical-align:top">
+				<tr class:muted-row={!l.in_sheet} style="vertical-align:top">
 					<td class="nowrap">{l.listing_no ?? '—'}<div class="text-muted small">B{l.batch ?? '—'}</div>{#if !l.in_sheet}<span class="tag tag-neutral">{t('表格已删', 'Gone')}</span>{/if}</td>
-					<td>
-						<input
-							type="checkbox"
-							aria-label={t(`#${l.listing_no} 在售`, `#${l.listing_no} live`)}
-							checked={l.alive}
-							onchange={(e) => save(l, { alive: e.currentTarget.checked })}
-						/>
-					</td>
 					<td style="min-width:240px">
 						<div>{l.name}</div>
-						<div class="text-muted small">{l.temu_sku_id || t('无 Temu SKU ID', 'No Temu SKU ID')} · {l.type}</div>
+						<div class="small">
+							{#if l.alive}<span class="tag tag-green">{t('在售', 'Live')}</span> <span class="text-muted">{l.temu_sku_id}</span>
+							{:else}<span class="tag tag-neutral">{t('未上架', 'Not live')}</span> <span class="text-muted">{t('无 Temu SKU ID', 'No Temu SKU ID')}</span>{/if}
+							<span class="text-muted">· {l.type}</span>
+						</div>
 						{#if l.warning}<div class="small" style="color:var(--color-danger, #b42318)">{l.warning}</div>{/if}
 					</td>
 					<td class="small" style="min-width:150px">
@@ -173,11 +168,12 @@
 						{:else if saving[l.id] === 'saved'}<span class="tag tag-green">{t('已保存', 'Saved')}</span>
 						{:else if saving[l.id]}<span class="tag tag-red" title={saving[l.id]}>{t('没保存', 'Not saved')}</span>{/if}
 						<button class="btn btn-ghost" style="padding:2px 8px;font-size:12px" onclick={() => showHistory(l)}>{t('记录', 'History')}</button>
+						{#if !missing(l)}<a class="btn btn-ghost" style="padding:2px 8px;font-size:12px" href="/temu_management/packing?listing={l.id}">{t('装箱', 'Pack')}</a>{/if}
 					</td>
 				</tr>
 				{#if history?.id === l.id}
 					<tr>
-						<td colspan="11">
+						<td colspan="10">
 							{#if history.edits.length}
 								<table class="table small" style="max-width:640px">
 									<thead><tr><th>{t('时间', 'When')}</th><th>{t('字段', 'Field')}</th><th>{t('原值', 'Old')}</th><th>{t('新值', 'New')}</th></tr></thead>
@@ -199,8 +195,8 @@
 </div>
 <p class="text-muted small">
 	{t(
-		'listing 本身（名称、组成、Temu SKU ID）在 Google 表格里改，点“只同步表格”读进来。尺寸、重量、在售、备注在这里填，离开一格（或回车）就保存到数据库，每次修改都留记录；表格调整行顺序也不会丢。“可做”= 按 my168 电商可用能凑出几个（括号含批发可用），混装按最缺的 SKU 算。',
-		'Edit the listings themselves (name, contents, Temu SKU ID) in the Google Sheet and click "Sync sheet only". Size, weight, live and note are entered here: each field saves to the database when you leave it (or press Enter), every change is logged, and they stay with the listing if rows move in the sheet. "Can make" = how many my168 retail stock can fill (in brackets: with wholesale); for mix sets the scarcest SKU decides.'
+		'listing 本身（名称、组成、Temu SKU ID）在 Google 表格里改，点“只同步表格”读进来；表格里有 Temu SKU ID 的就算在售。尺寸、重量、备注在这里填，离开一格（或回车）就保存到数据库，每次修改都留记录；表格调整行顺序也不会丢。“可做”= 按 my168 电商可用能凑出几个（括号含批发可用），混装按最缺的 SKU 算。',
+		'Edit the listings themselves (name, contents, Temu SKU ID) in the Google Sheet and click "Sync sheet only"; a listing with a Temu SKU ID in the sheet is live. Size, weight and note are entered here: each field saves to the database when you leave it (or press Enter), every change is logged, and they stay with the listing if rows move in the sheet. "Can make" = how many my168 retail stock can fill (in brackets: with wholesale); for mix sets the scarcest SKU decides.'
 	)}
 </p>
 

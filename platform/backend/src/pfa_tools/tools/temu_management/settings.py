@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from pfa_tools.core.config import tool_dir
 from pfa_tools.core.i18n import tr
 
-GROUPS_EN = {"数据来源": "Data sources", "补货": "Replenishment", "拉数": "Pulling"}
+GROUPS_EN = {"数据来源": "Data sources", "补货": "Replenishment", "装箱": "Packing", "拉数": "Pulling"}
 
 
 def _f(default, label: str, help: str, group: str, ge=None, le=None, unit: str = "", en: tuple[str, str] = ("", "")):
@@ -58,6 +58,30 @@ class Settings(BaseModel):
         True, "按整箱建议", "批发转电商、跨区调拨的数量向上取整到整箱（不超过可用数）。", "补货",
         en=("Suggest whole cases", "Round wholesale-to-retail and cross-region quantities up to whole cases (never beyond what is available)."),
     )
+    dim_divisor: int = _f(
+        139, "体积重除数", "体积重 = 长 × 宽 × 高（英寸）÷ 这个数。UPS / FedEx 是 139，USPS 是 166。", "装箱", 100, 400, "",
+        en=("Dimensional weight divisor", "Dimensional weight = L × W × H (in) ÷ this. 139 for UPS / FedEx, 166 for USPS."),
+    )
+    padding_in: float = _f(
+        0.0, "外箱每边加多少", "外箱比套装叠起来的尺寸每个方向多出的英寸（纸箱壁厚、填充）。", "装箱", 0, 12, "in",
+        en=("Outer box allowance", "Inches added to each dimension of the stacked sets (carton walls, filler)."),
+    )
+    box_weight_lb: float = _f(
+        0.0, "外箱自重", "每个包裹的纸箱和填充物重量。", "装箱", 0, 50, "lb",
+        en=("Box weight", "Weight of the carton and filler per parcel."),
+    )
+    max_length_in: float = _f(
+        108.0, "最长边上限", "单个包裹最长边不能超过。", "装箱", 1, 200, "in",
+        en=("Longest side limit", "A parcel's longest side may not exceed this."),
+    )
+    max_length_girth_in: float = _f(
+        165.0, "长 + 周长上限", "长 + 2 ×（宽 + 高）不能超过。", "装箱", 1, 400, "in",
+        en=("Length + girth limit", "Length + 2 × (width + height) may not exceed this."),
+    )
+    max_weight_lb: float = _f(
+        150.0, "单包重量上限", "单个包裹实重不能超过，超过就拆成多个包裹。", "装箱", 1, 500, "lb",
+        en=("Parcel weight limit", "A parcel's actual weight may not exceed this; beyond it the sets are split into more parcels."),
+    )
     concurrency: int = _f(
         6, "拉数并发", "同时发出的请求数，5–8 比较稳。", "拉数", 1, 10, "个",
         en=("Pull concurrency", "Requests sent at once; 5–8 is steady."),
@@ -69,6 +93,14 @@ class Settings(BaseModel):
         if value not in (7, 30):
             raise ValueError(tr("只能是 7 或 30", "Must be 7 or 30"))
         return value
+
+    @property
+    def limits(self):
+        from pfa_tools.tools.temu_management.packing import Limits
+
+        return Limits(dim_divisor=self.dim_divisor, padding_in=self.padding_in, box_weight_lb=self.box_weight_lb,
+                      max_length_in=self.max_length_in, max_length_girth_in=self.max_length_girth_in,
+                      max_weight_lb=self.max_weight_lb)
 
     @field_validator("summary_gid", "listing_gid")
     @classmethod
