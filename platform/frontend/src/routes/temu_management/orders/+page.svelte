@@ -3,6 +3,7 @@
 	import { tm, n, when } from '$lib/temu_management/state.svelte';
 	import { api, type Order } from '$lib/api/temu_management';
 	import { onLang, t } from '$lib/i18n.svelte';
+	import Thumb from '$lib/temu_management/Thumb.svelte';
 
 	let days = $state(30);
 	let orders = $state<Order[]>([]);
@@ -32,6 +33,16 @@
 	});
 
 	const cancelled = (o: Order) => (o.status ?? 0) < 0 || o.status_name.toLowerCase().includes('cancel');
+	// A shipped item's picture: its catalog SKU is the retail SKU or its prefix (X-A → X).
+	function picture(productNumber: string): string {
+		const imgs = tm.result?.images ?? {};
+		const want = productNumber.toUpperCase();
+		if (imgs[want]) return imgs[want];
+		const hit = Object.keys(imgs)
+			.filter((k) => want.startsWith(k + '-'))
+			.sort((a, b) => b.length - a.length)[0];
+		return hit ? imgs[hit] : '';
+	}
 	let listingByTemu = $derived(new Map((tm.result?.listings ?? []).filter((l) => l.temu_sku_id).map((l) => [l.temu_sku_id, l])));
 	let warehouses = $derived([...new Set(orders.map((o) => o.warehouse))].sort());
 	let rows = $derived(
@@ -145,7 +156,12 @@
 								</td>
 								<td class="num">{n(line.quantity)}</td>
 								<td class="small">
-									{#each line.items as it}<div><span class="so">{it.product_number}</span> × {n(it.quantity)}</div>{/each}
+									{#each line.items as it}
+										<div style="display:flex;gap:6px;align-items:center;margin-bottom:3px">
+											<Thumb src={picture(it.product_number)} alt={it.product_number} size={28} />
+											<span><span class="so">{it.product_number}</span> × {n(it.quantity)}</span>
+										</div>
+									{/each}
 								</td>
 							{:else}
 								<td colspan="3" class="text-muted small">{t('明细还没读到', 'Lines not read yet')}</td>

@@ -3,6 +3,7 @@
 	import { tm, n } from '$lib/temu_management/state.svelte';
 	import { api, type Listing, type PackPlan, type Parcel } from '$lib/api/temu_management';
 	import { t } from '$lib/i18n.svelte';
+	import Thumb from '$lib/temu_management/Thumb.svelte';
 
 	let r = $derived(tm.result!);
 	const ready = (l: Listing) =>
@@ -84,6 +85,14 @@
 		</label>
 	</div>
 	{#if chosen}
+		<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:var(--space-3)">
+			{#each chosen.components as c}
+				<div style="text-align:center" class="small">
+					<Thumb src={r.images[c.sku] ?? ''} alt={c.sku} size={72} />
+					<div><span class="so">{c.sku}</span> × {c.units}</div>
+				</div>
+			{/each}
+		</div>
 		<p class="small text-muted" style="margin-bottom:0">
 			{t('每套：', 'One set: ')}
 			{#if ready(chosen)}

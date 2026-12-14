@@ -27,6 +27,8 @@ export interface Action {
 export interface SkuRow {
 	sku: string;
 	name: string;
+	/** res.pfa.com picture without size; add '!200x200' / '!800x800' */
+	image: string;
 	brand: string;
 	batch: number | null;
 	retail_skus: string[];
@@ -72,6 +74,8 @@ export interface Listing {
 	capacity: Record<Region, Capacity>;
 	weight_total_lb: number | null;
 	sold: Record<Window, number>;
+	/** the pictures of the SKUs in it */
+	images: string[];
 }
 
 export interface PullInfo {
@@ -98,6 +102,8 @@ export interface Result {
 	warehouses: string[];
 	regions: Region[];
 	skus: SkuRow[];
+	/** SKU → picture */
+	images: Record<string, string>;
 	listings: Listing[];
 	counts: Partial<Record<Status, number>>;
 	orders_counted: number;

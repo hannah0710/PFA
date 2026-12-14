@@ -8,6 +8,7 @@ tabs (by gid, the number after `#gid=` in a tab's URL) is set in 设置.
 import csv
 import io
 import re
+from typing import Optional
 
 import httpx
 
@@ -45,8 +46,50 @@ def read_tab(url: str, gid: str, client: httpx.Client) -> list[list[str]]:
     return list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
 
 
-def fetch(url: str, summary_gid: str, listing_gid: str) -> Workbook:
+_SIZE = re.compile(r"(-\d+x\d+)?(\.(?:jpe?g|png|webp|gif))(!\d+x\d+)?$", re.I)
+
+
+def image_base(url: str) -> str:
+    """A res.pfa.com picture link without its size and query:
+    '…/4971201091003803798-600x600.jpg?rn=1' and '….jpg!800x800' → '…/4971201091003803798.jpg'.
+    The pages add '!200x200' / '!800x800' for the size they need."""
+    url = (url or "").strip().split("?")[0]
+    if not url:
+        return ""
+    if url.startswith("/"):
+        url = "https://res.pfa.com" + url
+    return _SIZE.sub(lambda m: m.group(2), url)
+
+
+def read_images(url: str, gid: str, client: httpx.Client) -> dict[str, str]:
+    """{SKU: picture} from a tab whose SKU cells link to the SKU's picture
+    (the Product Info tab). Links don't survive a CSV export, so this tab is
+    read as xlsx (one tab, about half a megabyte)."""
+    import openpyxl
+
+    response = client.get(f"https://docs.google.com/spreadsheets/d/{sheet_id(url)}/export?format=xlsx&gid={gid}")
+    if response.status_code != 200 or "html" in response.headers.get("content-type", ""):
+        raise SheetError(tr(f"读不到图片所在的标签页（gid {gid}，HTTP {response.status_code}）。",
+                            f"Couldn't read the picture tab (gid {gid}, HTTP {response.status_code})."))
+    ws = openpyxl.load_workbook(io.BytesIO(response.content)).worksheets[0]
+    out: dict[str, str] = {}
+    for row in ws.iter_rows(min_row=1, max_col=1):
+        cell = row[0]
+        sku = str(cell.value or "").strip().upper()
+        link = cell.hyperlink.target if cell.hyperlink is not None else None
+        if sku and link and "res.pfa.com" in link and sku not in out:
+            out[sku] = image_base(link)
+    return out
+
+
+def fetch(url: str, summary_gid: str, listing_gid: str, images_gid: Optional[str] = None) -> Workbook:
     with httpx.Client(timeout=60.0, follow_redirects=True) as client:
         summary = read_tab(url, summary_gid, client)
         listing = read_tab(url, listing_gid, client)
-    return parse(summary, listing)
+        wb = parse(summary, listing)
+        if images_gid:
+            try:
+                wb.images = read_images(url, images_gid, client)
+            except Exception as exc:  # pictures are a nice-to-have; the catalog still syncs
+                wb.image_error = str(exc)
+    return wb

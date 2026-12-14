@@ -12,7 +12,9 @@ from pfa_tools.tools.temu_management.compute import compute
 def sync_sheet() -> dict:
     """Read the Google Sheet and make the stored catalog match it."""
     s = settings_mod.load()
-    return store.sync_catalog(sheet.fetch(s.sheet_url, s.summary_gid, s.listing_gid))
+    wb = sheet.fetch(s.sheet_url, s.summary_gid, s.listing_gid, s.images_gid or None)
+    warnings = [tr(f"图片没读到：{wb.image_error}", f"Pictures not read: {wb.image_error}")] if wb.image_error else []
+    return store.sync_catalog(wb, warnings)
 
 
 def pull(progress: Optional[source.Progress] = None) -> dict:

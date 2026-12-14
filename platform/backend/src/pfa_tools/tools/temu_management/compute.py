@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from pfa_tools.core.i18n import tr
+from pfa_tools.tools.temu_management.sheet import image_base
 from pfa_tools.tools.temu_management.settings import Settings
 from pfa_tools.tools.temu_management.store import STOCK_FIELDS
 
@@ -61,6 +62,16 @@ class SkuMatcher:
 
 def _empty() -> dict:
     return {k: 0.0 for k in STOCK_FIELDS}
+
+
+def stock_images(rows: list[dict], match: SkuMatcher) -> dict[str, str]:
+    """{sku: my168 picture}, the fallback when the sheet has none."""
+    out: dict[str, str] = {}
+    for r in rows:
+        sku = match(r["retail_sku"])
+        if sku and r.get("image_path") and sku not in out:
+            out[sku] = image_base(r["image_path"])
+    return out
 
 
 def merge_stock(rows: list[dict], match: SkuMatcher) -> tuple[dict[str, dict[str, dict]], dict, dict]:
@@ -213,6 +224,8 @@ def compute(pull: Optional[dict], products: list[dict], listings: list[dict], or
     now = now or datetime.now().astimezone()
     match = SkuMatcher(p["sku"] for p in products)
     stock, retail_skus, cases = merge_stock(pull["stock"] if pull else [], match)
+    fallback = stock_images(pull["stock"] if pull else [], match)
+    images = {p["sku"]: p.get("image_url") or fallback.get(p["sku"], "") for p in products}
     sold = sales(orders, match, now)
 
     used: dict[str, list[int]] = defaultdict(list)
@@ -254,7 +267,7 @@ def compute(pull: Optional[dict], products: list[dict], listings: list[dict], or
         cover = {r: ((regions or {}).get(r, {}).get("retail_available", 0) / daily[r]) if daily[r] > 0 else None
                  for r in REGIONS}
         rows.append({
-            "sku": sku, "name": p["name"], "brand": p["brand"], "batch": p["batch"],
+            "sku": sku, "name": p["name"], "brand": p["brand"], "batch": p["batch"], "image": images.get(sku, ""),
             "retail_skus": retail_skus.get(sku, []), "case_rate": cases.get(sku), "found": regions is not None,
             "warehouses": whs or {}, "regions": regions,
             "sales": {str(w): region_sales[w] for w in WINDOWS},
@@ -275,7 +288,9 @@ def compute(pull: Optional[dict], products: list[dict], listings: list[dict], or
         if l.get("weight_lb") is not None or l.get("weight_oz") is not None:
             weight = (l.get("weight_lb") or 0) + (l.get("weight_oz") or 0) / 16
         got = sold["listing"].get(l["temu_sku_id"]) if l["temu_sku_id"] else None
+        pics = [images[c["sku"]] for c in l["components"] if images.get(c["sku"])]
         out_listings.append({**l, "capacity": cap, "weight_total_lb": weight,
+                             "images": list(dict.fromkeys(pics)),
                              "sold": {str(w): (got[w] if got else 0.0) for w in WINDOWS}})
     unknown_listings = sorted(({"temu_sku_id": k, "name": sold["names"].get(k, ""), "sold_30": v[30]} for k, v in sold["listing"].items()
                                if k not in known_ids and v[30] > 0), key=lambda x: -x["sold_30"])
@@ -288,6 +303,7 @@ def compute(pull: Optional[dict], products: list[dict], listings: list[dict], or
         "warehouses": sorted(warehouses, key=lambda w: (region_of(w) or "Z", w)),
         "regions": list(REGIONS),
         "skus": rows,
+        "images": {k: v for k, v in images.items() if v},
         "listings": out_listings,
         "counts": dict(counts),
         "orders_counted": sold["orders"],

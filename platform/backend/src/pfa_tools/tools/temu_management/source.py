@@ -70,6 +70,7 @@ def stock_rows(row: dict) -> list[dict]:
             "wholesale_available": _num(s.get("quantityWholesaleAvaialble")),  # (sic)
             "wholesale_locked": _num(s.get("quantityOrderLock")),
             "case_rate": int(_num(s.get("rate"))) or None,
+            "image_path": str(row.get("imagePath") or ""),
         })
     return out
 

@@ -20,8 +20,11 @@ For the Temu SKUs and listings:
 | Stock | my168.com online stock (`OnlineStocks/OnlineStockPaged`) | attended my168 login |
 | Sales | my168.com online orders (`OnlineOrders/OnlineOrderPaged` + `OnlineOrderGet`) | same |
 | Size, weight, note | entered on the listings page | — |
+| Pictures | the Product Info tab's SKU cells (each links to its res.pfa.com picture), read as a one-tab xlsx export since CSV drops links; else my168's stock `imagePath` | none |
 
-The sheet link and the two tabs' gids are in 设置. "只同步表格" reads the sheet
+The sheet link and the tabs' gids (Summary, Listing, and the picture tab) are in 设置.
+Pictures are stored without a size; the pages ask res.pfa.com for `!200x200`
+thumbnails and open `!800x800` on click. "只同步表格" reads the sheet
 alone; "刷新全部数据" reads the sheet, then my168.
 
 ### Sheet (`sheet.py`, `catalog.py`)

@@ -51,6 +51,9 @@ class Listing:
 class Workbook:
     products: list[Product]
     listings: list[Listing]
+    #: {SKU: picture URL}, from the Product Info tab's links (see sheet.py).
+    images: dict[str, str] = field(default_factory=dict)
+    image_error: str = ""
 
 
 class CatalogError(ValueError):

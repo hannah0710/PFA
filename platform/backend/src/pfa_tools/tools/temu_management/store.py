@@ -29,7 +29,7 @@ from pfa_tools.core.config import tool_dir
 from pfa_tools.tools.temu_management.catalog import Workbook
 
 TOOL = "temu_management"
-VERSION = 2
+VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS products (
     batch INTEGER,
     pack TEXT NOT NULL DEFAULT '',
     in_sheet INTEGER NOT NULL DEFAULT 1,
+    image_url TEXT NOT NULL DEFAULT '',
     synced_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS listings (
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS stock (
     wholesale_available REAL NOT NULL DEFAULT 0,
     wholesale_locked REAL NOT NULL DEFAULT 0,
     case_rate INTEGER,
+    image_path TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (pull_id, retail_sku, warehouse)
 );
 CREATE TABLE IF NOT EXISTS orders (
@@ -191,6 +193,10 @@ def _migrate(db: sqlite3.Connection) -> None:
         for t in ("listings_v1", "listing_edits_v1", "products_v1"):
             db.execute(f"DROP TABLE {t}")
     db.executescript(SCHEMA)
+    # Columns added after version 2 shipped.
+    for table, column in (("products", "image_url"), ("stock", "image_path")):
+        if column not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)", (str(VERSION),))
 
 
@@ -241,11 +247,15 @@ def sync_catalog(wb: Workbook, warnings: Optional[list[str]] = None) -> dict:
     with connect() as db:
         db.execute("UPDATE products SET in_sheet = 0")
         for p in wb.products:
+            image = wb.images.get(p.sku, "")
             db.execute(
-                """INSERT INTO products (sku, name, brand, batch, pack, in_sheet, synced_at) VALUES (?,?,?,?,?,1,?)
+                """INSERT INTO products (sku, name, brand, batch, pack, in_sheet, image_url, synced_at)
+                   VALUES (?,?,?,?,?,1,?,?)
                    ON CONFLICT(sku) DO UPDATE SET name = excluded.name, brand = excluded.brand,
-                     batch = excluded.batch, pack = excluded.pack, in_sheet = 1, synced_at = excluded.synced_at""",
-                (p.sku, p.name, p.brand, p.batch, p.pack, at),
+                     batch = excluded.batch, pack = excluded.pack, in_sheet = 1,
+                     image_url = CASE WHEN excluded.image_url != '' THEN excluded.image_url ELSE products.image_url END,
+                     synced_at = excluded.synced_at""",
+                (p.sku, p.name, p.brand, p.batch, p.pack, image, at),
             )
         existing = [dict(r) for r in db.execute("SELECT id, listing_no, temu_sku_id, name, item_no, in_sheet FROM listings")]
         was_in = {r["id"] for r in existing if r["in_sheet"]}
@@ -365,7 +375,7 @@ def save_pull(stock_rows: list[dict], requests: int, orders: int, warnings: list
         cur = db.execute("INSERT INTO pulls (pulled_at, requests, stock_rows, orders, warnings) VALUES (?,?,?,?,?)",
                          (now(), requests, len(stock_rows), orders, json.dumps(warnings, ensure_ascii=False)))
         pull_id = int(cur.lastrowid)
-        cols = ("retail_sku", "warehouse", "name", *STOCK_FIELDS, "case_rate")
+        cols = ("retail_sku", "warehouse", "name", *STOCK_FIELDS, "case_rate", "image_path")
         db.executemany(
             f"INSERT OR REPLACE INTO stock (pull_id, {', '.join(cols)}) VALUES (?{', ?' * len(cols)})",
             [(pull_id, *(r.get(c) for c in cols)) for r in stock_rows],

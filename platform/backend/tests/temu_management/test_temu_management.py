@@ -450,3 +450,46 @@ def test_pack_api(monkeypatch):
     res = client.get(f"/api/temu_management/listings/{lid}/pack?sets=3")
     assert res.status_code == 200 and res.json()["set_weight_lb"] == 1.5
     assert client.get(f"/api/temu_management/listings/{lid}/pack?sets=0").status_code == 422
+
+
+# --- pictures -------------------------------------------------------------------------------
+
+
+def test_image_base():
+    assert sheet.image_base("https://res.pfa.com/images/stores/703/33/49-600x600.jpg?rn=9") == "https://res.pfa.com/images/stores/703/33/49.jpg"
+    assert sheet.image_base("/images/stores/703/221/51.jpg!800x800") == "https://res.pfa.com/images/stores/703/221/51.jpg"
+    assert sheet.image_base("") == ""
+
+
+def test_read_images_from_linked_sku_cells(monkeypatch):
+    import httpx
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["SKU", "PIC"])
+    ws.append(["DBW550GE"])
+    ws["A2"].hyperlink = "https://res.pfa.com/images/stores/1/2/3-600x600.jpg?rn=1"
+    ws.append(["OS140-W"])  # no link
+    buf = io.BytesIO()
+    wb.save(buf)
+    _mock_http(monkeypatch, lambda request: httpx.Response(200, content=buf.getvalue(), headers={"content-type": "application/vnd.openxmlformats"}))
+    with sheet.httpx.Client() as client:
+        assert sheet.read_images("https://docs.google.com/spreadsheets/d/abc/edit", "5", client) == {
+            "DBW550GE": "https://res.pfa.com/images/stores/1/2/3.jpg"}
+
+
+def test_pictures_from_sheet_then_my168():
+    wb = _wb()
+    wb.images = {"DBW550GE": "https://res.pfa.com/a.jpg"}
+    store.sync_catalog(wb)
+    store.save_pull([{"retail_sku": "DBW550PL-A", "warehouse": "CA", "image_path": "/images/b.jpg!800x800"},
+                     {"retail_sku": "DBW550GE-A", "warehouse": "CA", "image_path": "/images/c.jpg"}], 1, 0, [])
+    out = compute.compute(store.pull(), store.products(), store.listings(), [], Settings(), NOW)
+    img = {r["sku"]: r["image"] for r in out["skus"]}
+    assert img == {"DBW550GE": "https://res.pfa.com/a.jpg", "DBW550PL": "https://res.pfa.com/images/b.jpg", "OS140-W": ""}
+    mix = next(l for l in out["listings"] if l["name"] == "Dove Mix")
+    assert mix["images"] == ["https://res.pfa.com/a.jpg", "https://res.pfa.com/images/b.jpg"]
+    # A later sync without a picture keeps the one already stored.
+    store.sync_catalog(_wb())
+    assert next(p for p in store.products() if p["sku"] == "DBW550GE")["image_url"] == "https://res.pfa.com/a.jpg"

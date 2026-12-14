@@ -34,6 +34,10 @@ class Settings(BaseModel):
         "1289497084", "Listing 标签页 gid", "listing 所在的标签页：打开该页时网址里 #gid= 后面的数字。", "数据来源",
         en=("Listing tab gid", "The tab with the listings: the number after #gid= in its URL."),
     )
+    images_gid: str = _f(
+        "1271225217", "图片标签页 gid", "SKU 单元格带图片链接的标签页（Product Info）。留空就只用 my168 的商品图。", "数据来源",
+        en=("Picture tab gid", "The tab whose SKU cells link to the SKU's picture (Product Info). Leave empty to use my168's pictures only."),
+    )
     order_days: int = _f(
         45, "读取最近几天的 my168 订单", "每次拉取读这么多天内创建的订单（已读过且已发货的订单不再重读）。", "数据来源", 7, 365, "天",
         en=("my168 orders to read", "Each pull reads orders created within this many days (orders already read and shipped are not re-read)."),
@@ -102,10 +106,12 @@ class Settings(BaseModel):
                       max_length_in=self.max_length_in, max_length_girth_in=self.max_length_girth_in,
                       max_weight_lb=self.max_weight_lb)
 
-    @field_validator("summary_gid", "listing_gid")
+    @field_validator("summary_gid", "listing_gid", "images_gid")
     @classmethod
-    def _gid(cls, value: str) -> str:
+    def _gid(cls, value: str, info) -> str:
         value = str(value).strip()
+        if info.field_name == "images_gid" and value == "":
+            return value
         if not value.isdigit():
             raise ValueError(tr("gid 应该是数字", "A gid is a number"))
         return value

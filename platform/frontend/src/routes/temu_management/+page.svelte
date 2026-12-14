@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tm, n, q, statusLabel, statusTag } from '$lib/temu_management/state.svelte';
+	import Thumb from '$lib/temu_management/Thumb.svelte';
 	import { t } from '$lib/i18n.svelte';
 	import type { SkuRow, Region } from '$lib/api/temu_management';
 
@@ -106,9 +107,14 @@
 		<tbody>
 			{#each rows as s (s.sku)}
 				<tr style="cursor:pointer;vertical-align:top" class:muted-row={!s.found || s.status === 'inactive'} onclick={() => (open = open === s.sku ? null : s.sku)}>
-					<td style="min-width:200px">
-						<div class="so">{s.sku}</div>
-						<div class="text-muted small">{s.name}</div>
+					<td style="min-width:240px">
+						<div style="display:flex;gap:8px;align-items:flex-start">
+							<Thumb src={s.image} alt={s.sku} />
+							<div>
+								<div class="so">{s.sku}</div>
+								<div class="text-muted small">{s.name}</div>
+							</div>
+						</div>
 					</td>
 					<td class="nowrap"><span class="tag {statusTag(s.status)}">{statusLabel(s.status)}</span></td>
 					{#each regions as region}
@@ -154,6 +160,7 @@
 										<div class="text-muted small">{t('my168 线上库存里没有这个 SKU（还没建电商 SKU，或各仓都是 0）。', 'my168 online stock does not list this SKU (no retail SKU yet, or zero in every warehouse).')}</div>
 									{/if}
 								</div>
+								<Thumb src={s.image} alt={s.sku} size={160} />
 								<div style="max-width:440px">
 									<div class="card-kicker">{t(`用到它的 listing（${s.listings.length}，在售 ${s.alive_listings}）`, `Listings using it (${s.listings.length}, ${s.alive_listings} live)`)}</div>
 									{#each s.listings as id}

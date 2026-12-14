@@ -2,6 +2,7 @@
 	import { tm, n, q, applySaved, stamp } from '$lib/temu_management/state.svelte';
 	import { api, type Edit, type Listing, type ListingChanges } from '$lib/api/temu_management';
 	import { t } from '$lib/i18n.svelte';
+	import Thumb from '$lib/temu_management/Thumb.svelte';
 
 	type Show = 'all' | 'alive' | 'dead' | 'todo' | 'removed';
 	let show = $state<Show>('all');
@@ -142,8 +143,13 @@
 						</div>
 						{#if l.warning}<div class="small" style="color:var(--color-danger, #b42318)">{l.warning}</div>{/if}
 					</td>
-					<td class="small" style="min-width:150px">
-						{#each l.components as c}<div><span class="so">{c.sku}</span> × {c.units}</div>{/each}
+					<td class="small" style="min-width:170px">
+						{#each l.components as c}
+							<div style="display:flex;gap:6px;align-items:center;margin-bottom:3px">
+								<Thumb src={r.images[c.sku] ?? ''} alt={c.sku} size={32} />
+								<span><span class="so">{c.sku}</span> × {c.units}</span>
+							</div>
+						{/each}
 					</td>
 					<td class="nowrap">
 						<input class="input dim" type="number" min="0" step="0.01" placeholder="L" aria-label={t('长 (in)', 'Length (in)')} value={l.length_in ?? ''} onchange={(e) => num(l, 'length_in', e)} />
