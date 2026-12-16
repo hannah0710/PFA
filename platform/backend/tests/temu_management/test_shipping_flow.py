@@ -40,6 +40,8 @@ class FakeMy168:
         self.waybills = 0
         self.confirmed: list[str] = []
         self.added: list[dict] = []
+        self.weight_lookups: list[str] = []
+        self.stock_queries: list[str] = []
 
     def __enter__(self):
         return self
@@ -56,7 +58,17 @@ class FakeMy168:
     def user_info(self):
         return {"customerId": "cust-1"}
 
+    def map(self, fn, items, progress=None):
+        items = list(items)
+        out = []
+        for i, it in enumerate(items, 1):
+            out.append(fn(it))
+            if progress:
+                progress(i, len(items))
+        return out
+
     def product_by_number(self, number):
+        self.weight_lookups.append(number)
         if number in ("OS140-K-A", "OS140-W-A"):
             return {"id": "p-" + number, "number": number, "name": number, "items": [{"weight": 0.0954, "weightUnitCode": "kg"}]}
         return None
@@ -69,11 +81,15 @@ class FakeMy168:
 
     def paged(self, url, filter_, **kw):
         assert url == api.STOCK_PAGED and filter_["warehouseIds"] == ["w-nj", "w-ca"]
+        self.stock_queries.append(filter_["number"])
         # NJ can only ship PO-1's 2 pieces by adding wholesale to e-commerce.
-        return [{"number": "OS140-K-A", "name": "Old Spice K", "sum": [
+        rows = [{"number": "OS140-K-A", "name": "Old Spice K", "sum": [
             {"warehouseName": "NJ(Heller)", "quantityAvailable": 1, "quantityWholesaleAvaialble": 120},
             {"warehouseName": "CA", "quantityAvailable": 1, "quantityWholesaleAvaialble": 0},
-        ]}, {"number": "UNRELATED-A", "sum": [{"warehouseName": "CA", "quantityAvailable": 5}]}]
+        ]}, {"number": "OS140-K-A2", "sum": [{"warehouseName": "CA", "quantityAvailable": 7}]},
+            {"number": "UNRELATED-A", "sum": [{"warehouseName": "CA", "quantityAvailable": 5}]}]
+        # Like my168, the search matches part of a number.
+        return [r for r in rows if filter_["number"].upper() in r["number"].upper()]
 
     def order_template(self):
         return my168_template_xlsx()
@@ -131,6 +147,10 @@ def test_batch_flow(monkeypatch):
     b = service.prepare(batch_id, read_stock=True)
     assert b.missing_skus == ["999"]
     assert b.stock == {"OS140-K-A": {"NJ(Heller)": 121, "CA": 1}}
+    # The listing has its weight, so no piece weight is looked up; and only
+    # the batch's own SKU's stock is read (OS140-K-A2 matched the search too).
+    assert fake.weight_lookups == []
+    assert fake.stock_queries == ["OS140-K-A"]
     po1 = b.order("PO-1")
     assert po1.warehouse == "NJ(Heller)"
     # 7 × 4 × 2 in + 3 cm (1.18 in) a side, to 0.1 in; 6.4 oz + 50 g (1.76 oz) → 9 oz
@@ -241,3 +261,27 @@ def test_a_label_attached_a_little_later_is_waited_for(monkeypatch):
     # Reading my168 again later keeps the warehouse it went in with.
     b = service.prepare(b.id)
     assert b.order("PO-1").warehouse == "NJ(Heller)" and b.order("PO-1").warehouse_note == "已在 my168"
+
+
+def test_piece_weights_are_read_only_for_listings_without_a_weight(monkeypatch):
+    fake = FakeMy168()
+    monkeypatch.setattr(service, "my168_client", lambda progress=None: fake)
+    listings = _sheet([[1, "159880157595467", "OS140-K *2", "OS140-K", 2, "same *2"]])
+    catalog_store.update_listing(listings["159880157595467"]["id"], {"length_in": 7, "width_in": 4, "height_in": 2})
+    client = TestClient(create_app())
+    r = client.post(f"{BASE}/batches", files={"file": ("orders.xlsx", _xlsx([_row("PO-1", "i1", "159880157595467", 1)]))})
+    b = service.prepare(r.json()["id"], read_stock=False)
+    assert fake.weight_lookups == ["OS140-K-A"]
+    assert fake.stock_queries == []
+    assert b.sku_map["159880157595467"][0]["unit_weight_g"] == 95.4
+    # The label falls back on my168's weight: 2 × 95.4 g, not a missing weight.
+    assert b.order("PO-1").package.weight_oz
+
+
+def test_stock_for_many_skus_is_read_in_one_go():
+    from pfa_tools.tools.temu_management import source
+    fake = FakeMy168()
+    many = [f"SKU{i}-A" for i in range(source.STOCK_BY_NUMBER_MAX + 1)]
+    rows = source.read_stock(fake, ["w-nj", "w-ca"], numbers=many)
+    assert fake.stock_queries == [""]
+    assert {r["retail_sku"] for r in rows} == {"OS140-K-A", "OS140-K-A2", "UNRELATED-A"}
