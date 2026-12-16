@@ -155,6 +155,23 @@ def test_label_pages_matched_by_tracking():
     assert labels.page_count(labels.pages_pdf(pdf, [2, 0])) == 2
 
 
+def test_picture_only_label_pages_are_read_by_ocr(monkeypatch):
+    from pfa_tools.tools.temu_management.shipping import ocr
+    asked = []
+
+    def fake(pdf, pages):
+        asked.append(pages)
+        return {1: "UPS GROUND\nTRACKING #: 1Z 22X 54J YW 3328 1305"}
+
+    monkeypatch.setattr(ocr, "page_texts", fake)
+    pdf = _pdf(["TRACKING SPXFFC 0089 2261 SHIP TO SOMEONE", "", "1Z 22X 54J YW 6114 7676 THIS PAGE HAS TEXT"])
+    found, unmatched = labels.match(pdf, {"PO-1": "SPXFFC00892261", "PO-2": "1Z22X54JYW33281305",
+                                          "PO-3": "1Z22X54JYW61147676"})
+    assert asked == [[1]]  # only the page without text
+    assert found == {"PO-1": [0], "PO-2": [1], "PO-3": [2]}
+    assert unmatched == []
+
+
 def test_order_import_rows():
     orders = report.parse(_xlsx([_row("PO-1", "i1", "168676250634333", 1)]), "x.xlsx")
     orders[0].warehouse, orders[0].tracking = "NJ(Heller)", "SPX1"
