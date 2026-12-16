@@ -60,6 +60,9 @@ def _view(batch: Batch) -> dict:
         "tracking": sum(1 for o in active if o.tracking),
         "labels": sum(1 for o in active if o.label_pages),
         "ready": sum(1 for o in active if not service.ready(batch, o)),
+        # Ready and not done yet: what 「导入订单 + 上传面单」 would send. A batch
+        # can hold orders an earlier batch already labeled, so not ready − labeled.
+        "to_submit": sum(1 for o in active if not service.ready(batch, o) and not o.labeled),
         "imported": sum(1 for o in active if o.imported),
         "labeled": sum(1 for o in active if o.labeled),
         "confirmed": sum(1 for o in active if o.confirmed),

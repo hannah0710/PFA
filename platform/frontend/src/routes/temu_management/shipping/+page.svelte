@@ -119,7 +119,7 @@
 		})
 	);
 
-	let canSubmit = $derived(!!batch && batch.counts.ready > batch.counts.labeled);
+	let canSubmit = $derived(!!batch && batch.counts.to_submit > 0);
 	let canConfirm = $derived(!!batch && batch.orders.some((o) => o.imported && o.labeled && !o.confirmed && !o.skip));
 
 	function statusTag(o: Order): [string, string] {
@@ -231,7 +231,7 @@
 		<div class="card step">
 			<div class="card-kicker">4 · my168</div>
 			<p class="small">
-				{t(`可提交 ${c.ready}；已导入 ${c.imported}，已挂面单 ${c.labeled}，已推仓 ${c.confirmed}。`, `${c.ready} ready; ${c.imported} imported, ${c.labeled} with label, ${c.confirmed} sent.`)}
+				{t(`可提交 ${c.to_submit}；已导入 ${c.imported}，已挂面单 ${c.labeled}，已推仓 ${c.confirmed}。`, `${c.to_submit} ready; ${c.imported} imported, ${c.labeled} with label, ${c.confirmed} sent.`)}
 				{#if c.errors}<br /><span style="color:var(--color-danger, #c0392b)">{t(`${c.errors} 单有错误，见下表`, `${c.errors} orders with errors, see below`)}</span>{/if}
 			</p>
 			<div class="row-btns">
