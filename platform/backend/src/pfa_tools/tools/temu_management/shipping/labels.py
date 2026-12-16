@@ -1,13 +1,19 @@
 """The merged label PDF from TEMU: which page belongs to which order.
 
 Each page's text is searched for the batch's tracking numbers (spaces
-removed — carriers print them in groups).
+removed — carriers print them in groups). Pages that are only a picture
+(TEMU's UPS labels) are read with macOS text recognition first.
 """
 
 import io
 import re
 
 from pypdf import PdfReader, PdfWriter
+
+from . import ocr
+
+# Fewer characters than this and the page is taken to be a picture.
+MIN_TEXT = 20
 
 
 def _squash(text: str) -> str:
@@ -16,7 +22,11 @@ def _squash(text: str) -> str:
 
 def page_texts(pdf: bytes) -> list[str]:
     reader = PdfReader(io.BytesIO(pdf))
-    return [_squash(p.extract_text() or "") for p in reader.pages]
+    texts = [_squash(p.extract_text() or "") for p in reader.pages]
+    pictures = [i for i, t in enumerate(texts) if len(t) < MIN_TEXT]
+    for i, text in ocr.page_texts(pdf, pictures).items():
+        texts[i] += _squash(text)
+    return texts
 
 
 def match(pdf: bytes, tracking: dict[str, str]) -> tuple[dict[str, list[int]], list[int]]:
