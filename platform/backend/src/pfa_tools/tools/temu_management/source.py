@@ -103,12 +103,31 @@ def order_detail(o: dict) -> dict:
     return {"lines": lines, "final": is_final(o.get("status"), str(o.get("statusName") or ""))}
 
 
-def read_stock(client: My168Client, warehouse_ids: Optional[list[str]] = None) -> list[dict]:
-    """Every retail SKU's stock, one row per SKU and warehouse (stock_rows)."""
+# Up to this many SKUs are read one by one (a few at a time); more, and the
+# whole stock list is read instead.
+STOCK_BY_NUMBER_MAX = 40
+
+
+def read_stock(client: My168Client, warehouse_ids: Optional[list[str]] = None,
+               numbers: Optional[list[str]] = None,
+               progress: Optional[Callable[[int, int], None]] = None) -> list[dict]:
+    """Retail SKUs' stock, one row per SKU and warehouse (stock_rows): every
+    SKU, or with `numbers` just those. my168's search by number matches
+    parts of numbers too, so the rows are kept only for an exact match."""
     if warehouse_ids is None:
         warehouse_ids = [w["key"] for w in client.warehouses()]
-    rows = client.paged(api.STOCK_PAGED, {"customerCode": None, "number": "", "name": "",
-                                          "warehouseIds": warehouse_ids, "queryTypes": []})
+
+    def query(number: str) -> list[dict]:
+        return client.paged(api.STOCK_PAGED, {"customerCode": None, "number": number, "name": "",
+                                              "warehouseIds": warehouse_ids, "queryTypes": []})
+
+    if numbers is not None and len(numbers) <= STOCK_BY_NUMBER_MAX:
+        wanted = sorted({n.strip().upper() for n in numbers if n.strip()})
+        found = client.map(query, wanted, progress)
+        rows = [row for n, got in zip(wanted, found) for row in got
+                if str(row.get("number") or "").strip().upper() == n]
+    else:
+        rows = query("")
     return [r for row in rows for r in stock_rows(row)]
 
 

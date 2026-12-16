@@ -101,23 +101,36 @@ def prepare(batch_id: str, read_stock: bool = True, progress: Progress = _noop) 
         found = {str(p.get("number") or "").strip(): p for p in client.online_products()}
         sku_ids = sorted({l.sku_id for o in batch.orders for l in o.lines})
         batch.missing_skus = [s for s in sku_ids if s not in found]
-        numbers = sorted({str(s.get("productNumber") or "") for sid in sku_ids if sid in found
+        # my168's piece weights are only a fallback for listings the sheet
+        # has no weight for, and each lookup is slow (~18 s): ask only for those.
+        listings = _listings_by_sku_id()
+        need_weight = [sid for sid in sku_ids
+                       if sid in found and (sid not in listings or _set_weight_lb(listings[sid]) is None)]
+        numbers = sorted({str(s.get("productNumber") or "") for sid in need_weight
                           for s in found[sid].get("subs") or []})
         weights: dict[str, float] = {}
-        for i, number in enumerate(numbers):
-            progress(tr("读取单件重量", "Reading piece weights"), i, len(numbers))
+
+        def piece_weight(number: str) -> tuple[str, float, str]:
             try:
                 p = client.product_by_number(number) or {}
             except My168Error as exc:
                 if exc.is_auth_error:
                     raise
-                # Only a fallback for listings without a weight; not fatal.
-                batch.log.append(f"{_now()} {number}: {exc}")
-                continue
+                return number, 0.0, str(exc)  # only a fallback; not fatal
             items = p.get("items") or []
             kg = float(items[0].get("weight") or 0) if items else 0
-            if kg > 0 and (items[0].get("weightUnitCode") or "kg") == "kg":
-                weights[number.upper()] = round(kg * 1000, 1)
+            ok = kg > 0 and (items[0].get("weightUnitCode") or "kg") == "kg"
+            return number, round(kg * 1000, 1) if ok else 0.0, ""
+
+        if numbers:
+            progress(tr("读取单件重量", "Reading piece weights"), 0, len(numbers))
+            for number, grams, error in client.map(
+                    piece_weight, numbers,
+                    lambda done, total: progress(tr("读取单件重量", "Reading piece weights"), done, total)):
+                if error:
+                    batch.log.append(f"{_now()} {number}: {error}")
+                elif grams:
+                    weights[number.upper()] = grams
         batch.sku_map = {
             sid: [{
                 "retail": str(s.get("productNumber") or ""),
@@ -134,9 +147,11 @@ def prepare(batch_id: str, read_stock: bool = True, progress: Progress = _noop) 
             progress(tr("检查订单是否已在 my168", "Checking which orders are already in my168"), i, len(batch.orders))
             _sync_status(o, client.order_by_number(o.order_id))
         if read_stock:
-            progress(tr("读取 my168 库存", "Reading my168 stock"), 0, 0)
             wanted = {r["retail"].upper() for comps in batch.sku_map.values() for r in comps}
-            batch.stock = stock_by_warehouse(source.read_stock(client), wanted)
+            progress(tr("读取 my168 库存", "Reading my168 stock"), 0, len(wanted))
+            rows = source.read_stock(client, numbers=sorted(wanted), progress=lambda done, total: progress(
+                tr("读取 my168 库存", "Reading my168 stock"), done, total))
+            batch.stock = stock_by_warehouse(rows, wanted)
             batch.stock_at = _now()
     recompute_packages(batch)
     assign_warehouses(batch)
