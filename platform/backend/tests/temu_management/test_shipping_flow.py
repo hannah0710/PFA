@@ -171,6 +171,7 @@ def test_batch_flow(monkeypatch):
                     files={"pdf": ("labels.pdf", pdf), "report": ("after.xlsx", after)})
     view = r.json()
     assert view["counts"]["ready"] == 1 and view["unmatched_pages"] == [1]
+    assert view["counts"]["to_submit"] == 1
 
     b = service.submit(batch_id)
     po1 = b.order("PO-1")
@@ -178,6 +179,7 @@ def test_batch_flow(monkeypatch):
     assert fake.imported[0][0][:6] == ["Temu_TopBrand4Less_BayArea", "NJ(Heller)", "PO-1", "159880157595467", 1, "SPX0001"]
 
     # Submitting again imports nothing twice.
+    assert client.get(f"{BASE}/batches/{batch_id}").json()["counts"]["to_submit"] == 0
     service.submit(batch_id)
     assert len(fake.imported) == 1 and fake.waybills == 1
 
@@ -285,3 +287,25 @@ def test_stock_for_many_skus_is_read_in_one_go():
     rows = source.read_stock(fake, ["w-nj", "w-ca"], numbers=many)
     assert fake.stock_queries == [""]
     assert {r["retail_sku"] for r in rows} == {"OS140-K-A", "OS140-K-A2", "UNRELATED-A"}
+
+
+def test_new_orders_can_be_submitted_next_to_ones_labeled_earlier(monkeypatch):
+    """A new export still lists yesterday's orders (imported, labeled, no page
+    in today's PDF): today's ready orders must still count as to submit."""
+    fake = FakeMy168()
+    fake.orders["PO-OLD"] = {"id": "o-old", "waybillId": "wb", "confirmTime": None, "statusName": "Wait for confirmation"}
+    monkeypatch.setattr(service, "my168_client", lambda progress=None: fake)
+    listings = _sheet([[1, "159880157595467", "OS140-K *2", "OS140-K", 2, "same *2"]])
+    catalog_store.update_listing(listings["159880157595467"]["id"],
+                                 {"length_in": 7, "width_in": 4, "height_in": 2, "weight_lb": 0, "weight_oz": 6.4})
+    client = TestClient(create_app())
+    r = client.post(f"{BASE}/batches", files={"file": ("orders.xlsx", _xlsx([
+        _row("PO-OLD", "i0", "159880157595467", 1), _row("PO-NEW", "i1", "159880157595467", 1)]))})
+    batch_id = r.json()["id"]
+    service.prepare(batch_id, read_stock=True)
+    after = _xlsx([_row("PO-OLD", "i0", "159880157595467", 1, tracking="SPX0000", to_ship=0),
+                   _row("PO-NEW", "i1", "159880157595467", 1, tracking="SPX0001", to_ship=0)])
+    view = client.post(f"{BASE}/batches/{batch_id}/labels",
+                       files={"pdf": ("labels.pdf", _pdf(["label SPX 0001"])), "report": ("after.xlsx", after)}).json()
+    c = view["counts"]
+    assert (c["ready"], c["labeled"], c["to_submit"]) == (1, 1, 1)

@@ -67,6 +67,7 @@ export interface Batch {
 		tracking: number;
 		labels: number;
 		ready: number;
+		to_submit: number;
 		imported: number;
 		labeled: number;
 		confirmed: number;
