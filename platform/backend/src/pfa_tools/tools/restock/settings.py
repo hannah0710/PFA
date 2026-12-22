@@ -47,7 +47,7 @@ class Settings(BaseModel):
     ca_cover_days: float = _f(10, "CA 电商仓需覆盖天数", "CA 电商仓现货 + 在途要够卖多少天。", 1, 120, "天", "锁定库存转电商仓")
 
     # --- 锁货 R2 ----------------------------------------------------------
-    lock_cover_days: int = _f(60, "锁货覆盖目标", "电商现货 + 在途 + 全部锁货要够卖多少天，不够就锁货。", 7, 365, "天", "锁货")
+    lock_cover_days: int = _f(60, "锁货覆盖目标", "电商现货 + 在途 + 全部锁货要够卖多少天，不够就锁货。另外，期货锁定还没到货时，电商仓 + 已锁现货撑不到「电商仓需覆盖天数」，也会从批发现货补锁差额。", 7, 365, "天", "锁货")
     expected_max_overdue_days: int = _f(15, "期货逾期超过多少天不再锁", "预计到货日已过这么多天仍未到仓的期货（以及状态为 Receiving 的期货）不参与锁定，列入提示。", 0, 365, "天", "锁货")
 
     # --- 优先级 -----------------------------------------------------------
@@ -127,7 +127,7 @@ EN = {
     ),
     "lock_cover_days": (
         "Lock cover target",
-        "How many days of sales e-com on hand + inbound + all locks should cover; short means lock more.",
+        "How many days of sales e-com on hand + inbound + all locks should cover; short means lock more. Also, while expected locks haven't landed, if e-com + on-hand locks fall short of the e-com cover days, the difference is locked from saleable stock.",
     ),
     "expected_max_overdue_days": (
         "Stop locking expected stock overdue by",

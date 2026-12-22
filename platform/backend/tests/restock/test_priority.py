@@ -7,6 +7,8 @@ cases check that the PX supply check sums Heller + Ethel, matching what R1
 can actually draw on.
 """
 
+import pytest
+
 from pfa_tools.tools.restock.models import ProductRow, WarehouseStock
 from pfa_tools.tools.restock.rules.base import RuleContext
 from pfa_tools.tools.restock.rules.lock_cover import ACTION as LOCK_STOCK, LockCoverRule
@@ -349,3 +351,35 @@ def test_sales_rank_numbers_by_the_order_given():
     ranks = {p.sku: p.sales_rank for p in all_priorities}
     assert ranks["FIRST-1"] == 1
     assert ranks["SECOND-1"] == 2
+
+
+# --- bridge locks (expected locks that haven't landed) ----------------------
+
+
+@pytest.mark.parametrize(
+    "usable, tier", [(0, "P0"), (89, "P0"), (90, "P1"), (209, "P1"), (210, "P2")]
+)
+def test_a_bridge_lock_is_tiered_on_how_soon_the_shelf_empties(usable, tier):
+    """CA sells 30/day: under 3 days is P0, under 7 P1 — the transfer tiers."""
+    product = make_product(
+        ca={"wholesale_locked_expected": 3000, "retail_saleable": usable, "wholesale_saleable": 5000}
+    )
+    entry = ca_priority(product)
+    assert entry.lock_priority == tier
+    [d] = entry.lock_assessment.decisions
+    assert priority_for_decision(d, index_by_product_region([entry])) == tier
+
+
+def test_a_bridge_lock_is_px_when_saleable_stock_is_under_a_week():
+    """Expected stock doesn't count as supply here: it's what we wait for."""
+    product = make_product(
+        ca={"wholesale_locked_expected": 3000, "wholesale_saleable": 100, "wholesale_expected": 9000}
+    )
+    entry = ca_priority(product)
+    assert entry.lock_priority == PX and entry.lock_needs_attention
+
+
+def test_a_short_shelf_raises_a_calm_two_month_gap():
+    """50 of 60 days covered would be P2, but nothing is in the building."""
+    product = make_product(ca={"wholesale_locked_expected": 1500, "wholesale_saleable": 5000})
+    assert ca_priority(product).lock_priority == "P0"

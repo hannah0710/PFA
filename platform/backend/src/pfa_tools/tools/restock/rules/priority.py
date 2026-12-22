@@ -204,7 +204,15 @@ def _classify_lock(
 ) -> str:
     if assessment is None:
         return NONE
-    source = _unlocked_lock_source(product, region, warehouses)
+    if assessment.bridge_only:
+        # Expected stock can't bridge the wait for expected stock.
+        source = sum(
+            product.warehouses[w].wholesale_saleable
+            for w in region.warehouses
+            if w in warehouses and w in product.warehouses
+        )
+    else:
+        source = _unlocked_lock_source(product, region, warehouses)
     if source < tiers.px_supply_days * daily_demand:
         # This used to be its own "45 days and thin supply" early-warning
         # tier, separate from PX's zero-ish check. Once PX itself became "the
@@ -213,12 +221,17 @@ def _classify_lock(
         # PX now fires earlier than that tier ever did, so keeping both would
         # have made the 45-day tier dead code.
         return PX
+    # A bridge is about e-commerce running out now, so it is ranked on the
+    # transfer thresholds; the 2-month gap on the lock ones. The worse wins.
+    bridge = assessment.bridge_cover_days
+    bridge_tier = P2
+    if bridge is not None:
+        bridge_tier = P0 if bridge < tiers.transfer_p0 else P1 if bridge < tiers.transfer_p1 else P2
+    if assessment.bridge_only:
+        return bridge_tier
     days = assessment.cover_days
-    if days < tiers.lock_p0:
-        return P0
-    if days < tiers.lock_p1:
-        return P1
-    return P2
+    lock_tier = P0 if days < tiers.lock_p0 else P1 if days < tiers.lock_p1 else P2
+    return min(bridge_tier, lock_tier, key=lambda t: RANK[t])
 
 
 def assess_priorities(
