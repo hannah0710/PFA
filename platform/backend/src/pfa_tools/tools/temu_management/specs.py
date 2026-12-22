@@ -16,7 +16,8 @@ are set in 设置.
 Rows are matched by Key: "temu:<Temu SKU ID>", or "item:<ITEM NO.>|<name>"
 for a listing without one — derived from the Listing tab, so every copy of
 the tool computes the same key. A row whose key no longer matches (the name
-was changed in the Listing tab) falls back to its `#`.
+or Temu SKU ID was changed in the Listing tab) falls back to its `#`, unless
+the listing already has a row under its current key.
 """
 
 from datetime import datetime

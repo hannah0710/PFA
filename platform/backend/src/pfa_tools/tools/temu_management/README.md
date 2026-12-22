@@ -95,7 +95,8 @@ script are shown.
   wins, so numbers typed straight into the tab arrive too (logged as
   "来自表格"). A pending local edit is never overwritten by the read.
 - Rows are keyed `temu:<Temu SKU ID>`, or `item:<ITEM NO.>|<name>` without
-  one, falling back to `#` when a name changed.
+  one, falling back to `#` when a name or SKU ID changed. Once a listing has a
+  row under its current key, its older rows in the tab are ignored.
 - First setup: "把现有尺寸重量全部写入表格" writes every listing once.
 
 ## Multi-set packing (`packing.py`)

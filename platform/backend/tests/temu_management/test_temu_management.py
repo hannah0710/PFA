@@ -595,6 +595,50 @@ def test_renamed_listing_falls_back_to_number(script):
     assert store.listings()[2]["note"] == "from sheet"
 
 
+def _with_sku_id(name, sku_id):
+    """The Listing tab after someone fills in or replaces a Temu SKU ID."""
+    listing = [list(r) for r in LISTING]
+    id_col, name_col = listing[0].index("Temu SKU ID"), listing[0].index("Listing")
+    next(r for r in listing if r[name_col] == name)[id_col] = sku_id
+    return _wb(listing=listing)
+
+
+@pytest.mark.parametrize("name", ["Dove Mix", "Dove GE *3"])  # ID filled in, ID replaced
+def test_edit_after_a_new_sku_id_is_not_reverted_by_the_old_row(script, name):
+    lid = next(l["id"] for l in store.listings() if l["name"] == name)
+    store.update_listing(lid, {"length_in": 8, "note": "old"})
+    service.push_all()
+
+    store.sync_catalog(_with_sku_id(name, "163436390543982"))
+    service.sync_specs()
+    assert store.listing(lid)["length_in"] == 8.0  # only the old row exists: still used
+
+    store.update_listing(lid, {"length_in": 11, "note": "new"})
+    for _ in range(3):  # the first adds a row under the new key; the old one stays in the sheet
+        service.sync_specs()
+        got = store.listing(lid)
+        assert (got["length_in"], got["note"]) == (11.0, "new")
+
+    # The new row stays the one that counts, wherever it is in the tab.
+    script.rows["temu:163436390543982"]["L (in)"] = 12
+    store.apply_specs(list(reversed(script.rows.values())))
+    assert store.listing(lid)["length_in"] == 12.0
+
+
+def test_newest_old_row_counts_when_the_sku_id_changed_twice(script):
+    service.push_all()
+    lid = next(l["id"] for l in store.listings() if l["name"] == "Dove Mix")
+    for sku_id, length in (("163436390543982", 9), ("170033460282096", 10)):
+        store.sync_catalog(_with_sku_id("Dove Mix", sku_id))
+        store.update_listing(lid, {"length_in": length})
+        service.sync_specs()
+    store.sync_catalog(_with_sku_id("Dove Mix", "163436390546903"))
+    edits = len(store.edits(lid))
+    service.sync_specs()
+    assert store.listing(lid)["length_in"] == 10.0
+    assert len(store.edits(lid)) == edits  # no back-and-forth in the change log
+
+
 def test_bad_secret_is_explained(script):
     settings_mod.save(Settings(specs_url="https://script.google.com/macros/s/x/exec", specs_token="nope"))
     with pytest.raises(specs.SpecsError):

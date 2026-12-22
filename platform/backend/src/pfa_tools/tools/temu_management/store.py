@@ -382,16 +382,24 @@ def mark_synced(ids: list[int]) -> None:
 
 def apply_specs(rows: list[dict]) -> dict:
     """Make listings match the sheet's Listing Specs rows (sheet wins), except
-    listings with an edit not yet written to the sheet."""
+    listings with an edit not yet written to the sheet.
+
+    One row counts per listing. Giving a listing a (new) Temu SKU ID changes
+    its key, and the next edit adds a row under the new key while the old one
+    stays in the tab: the row with the current key wins, else the last one."""
     from pfa_tools.tools.temu_management import specs
 
     current = [l for l in listings() if l["in_sheet"]]
     by_key = {specs.key(l): l for l in current}
     by_no = {l["listing_no"]: l for l in current}
     updated, unmatched = 0, 0
+    exact: dict[int, dict] = {}
+    fallback: dict[int, dict] = {}
     for r in rows:
         l = by_key.get(str(r.get("Key") or ""))
-        if l is None:
+        if l is not None:
+            exact[l["id"]] = r
+        else:
             try:
                 no = int(float(r.get("#")))
             except (TypeError, ValueError):
@@ -399,10 +407,13 @@ def apply_specs(rows: list[dict]) -> dict:
             l = by_no.get(no)
             if l is not None and str(r.get("Listing") or "") not in ("", l["name"]):
                 l = None
-        if l is None:
-            unmatched += 1
-            continue
-        if l["spec_dirty"]:
+            if l is None:
+                unmatched += 1
+            else:
+                fallback[l["id"]] = r
+    for l in current:
+        r = exact.get(l["id"]) or fallback.get(l["id"])
+        if r is None or l["spec_dirty"]:
             continue
         want = {k: v for k, v in specs.values(r).items() if l[k] != v}
         if want:
