@@ -533,3 +533,61 @@ def test_a_bundle_is_judged_in_bundles_sold():
     product.sku = "60393-4-COLOR_MIXING"
     product.sales_past_7d = 4 * 7 * 4  # rules see singles: 4 bundles/day × 4
     assert region_daily_7d(product, 0.3) == 1.2
+
+
+# --- bridging the wait for expected locks -----------------------------------
+
+
+def _lock(decisions, region):
+    return [(d.from_warehouse, d.source_pool, d.quantity_cases) for d in decisions if d.to_warehouse == region]
+
+
+def test_expected_locks_alone_do_not_leave_the_shelf_empty():
+    """60113-A at CA, 2026-12-22: 91 days covered on paper, all of it at sea."""
+    product = make_product(
+        avg_daily=468 / 7,
+        ca={"wholesale_locked_expected": 1824, "wholesale_saleable": 888, "wholesale_expected": 576},
+        ethel={"wholesale_locked_local": 4200},
+    )
+    [d] = evaluate(product)
+    # 10 days × 20.06/day = 200.6 → 9 cases, from the building, not from expected.
+    assert (d.from_warehouse, d.source_pool, d.quantity, d.quantity_cases) == ("CA", "on-hand", 216, 9)
+    assert (d.details["cover_days"], d.details["required_days"]) == (0, 10)
+    assert "锁好后调到电商仓" in d.reason
+
+
+def test_usable_stock_that_lasts_needs_no_bridge():
+    stock = {"wholesale_locked_expected": 2400, "wholesale_saleable": 10_000}
+    # CA sells 30/day: 300 usable is exactly 10 days.
+    assert not _lock(evaluate(make_product(ca={**stock, "retail_saleable": 300})), "CA")
+    assert not _lock(evaluate(make_product(ca={**stock, "wholesale_locked_local": 200, "transfer_wait_receive": 100})), "CA")
+    assert _lock(evaluate(make_product(ca={**stock, "retail_saleable": 276})), "CA") == [("CA", "on-hand", 1)]
+
+
+def test_no_bridge_without_saleable_stock_and_none_reported_as_blocked():
+    product = make_product(ca={"wholesale_locked_expected": 2400, "wholesale_saleable": 23})
+    assert not [a for a in LockCoverRule().assess(product, context()) if a.region == "CA"]
+
+
+def test_the_bridge_counts_toward_the_two_month_gap():
+    """CA needs 1,800 for 60 days and holds 1,200, all expected: 25 cases short.
+    300 of it (13 cases) is needed now, from the building; the rest can wait."""
+    product = make_product(
+        ca={"wholesale_locked_expected": 1200, "wholesale_saleable": 312, "wholesale_expected": 5000}
+    )
+    produced = evaluate(product, {"p1|CA": [arriving(20, 5000)]})
+    assert _lock(produced, "CA") == [("CA", "expected", 12), ("CA", "on-hand", 13)]
+
+
+def test_a_bridge_larger_than_the_two_month_gap_is_locked_in_full():
+    product = make_product(ca={"wholesale_locked_expected": 1776, "wholesale_saleable": 5000})
+    assert _lock(evaluate(product), "CA") == [("CA", "on-hand", 13)]
+
+
+def test_nj_bridges_from_heller_before_ethel():
+    # 70/day × 14 = 980 → 41 cases.
+    product = make_product(
+        heller={"wholesale_locked_expected": 5000, "wholesale_saleable": 240},
+        ethel={"wholesale_saleable": 5000},
+    )
+    assert _lock(evaluate(product), "NJ") == [("NJ(Heller)", "on-hand", 10), ("NJ(Ethel)", "on-hand", 31)]

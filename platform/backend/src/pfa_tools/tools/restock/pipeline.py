@@ -89,7 +89,10 @@ def build_rules(s: Settings) -> Ruleset:
              s.west_east_source_keep_days, s.west_east_fill_days, s.west_east_dest_short_days),
     )
     retail = RetailCoverRule(targets, s.min_region_daily_sales)
-    lock = LockCoverRule(regions, s.lock_cover_days, s.min_region_daily_sales)
+    lock = LockCoverRule(
+        regions, s.lock_cover_days, s.min_region_daily_sales,
+        bridge_days={"NJ": s.heller_cover_days, "CA": s.ca_cover_days},
+    )
     cross = CrossRegionRule(regions, s.cross_top_n, lanes, retail_rule=retail, lock_rule=lock)
     rel = ReleaseRule(
         regions,

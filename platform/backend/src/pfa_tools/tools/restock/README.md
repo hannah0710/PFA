@@ -410,6 +410,18 @@ shipment can carry the lock instead. Same case rounding as R1, and same
 no-minimum-floor rule: any amount that rounds up to at least one whole case is
 raised.
 
+**Expected locks don't fill the shelf (bridge).** Expected locks count toward the
+60 days but can't be sold, or moved by R1, until they land. So where a region
+holds expected locks, its usable stock (coverage without them) must also last the
+R1 cover days (`heller_cover_days` 14 for NJ, `ca_cover_days` 10 for CA). The
+shortfall is locked from wholesale saleable first and counts toward the 60-day
+gap; anything left follows the order above. These rows say 「锁好后调到电商仓」 —
+R1 raises the transfer once the lock shows up — and are tiered on the transfer
+thresholds (PX when saleable stock alone is under a week). On 2026-12-22 60113-A at
+CA had 0 retail, 0 locked on hand, 1,824 locked expected (91 days) and 888
+saleable, and nothing was suggested; it now gets 9 cases at P0. Over 20 pulls this
+adds 0–3 rows a day.
+
 **Already-locked expected stock is never locked twice.** A shipment's
 `quantityExpected` is its full size; whatever is already locked against it is in
 `quantityLock`. On 2026-10-06, `24053-A` at Ethel had a 10-16 shipment of 3,360

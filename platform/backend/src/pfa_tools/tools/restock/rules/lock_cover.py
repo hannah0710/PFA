@@ -25,12 +25,22 @@ Only the *unlocked* part of a shipment is lockable: a shipment's
 `quantityExpected` is its full size, and what's already locked against it is
 reported separately in `quantityLock`. Per warehouse, the total is also capped at
 the report's own `wholesale_expected` (unlocked expected) figure.
+
+**Bridging.** Expected locks count toward the 2 months, but can't be sold or
+moved until they land. A region can read 90 days covered with nothing in the
+building (60113-A at CA, 2026-12-22: 0 retail, 0 locked on hand, 1,824 locked
+expected, 888 saleable) — no lock was raised here, and rule 1 had nothing locked
+to move. So where a region leans on expected locks, what it can use *now*
+(coverage without the expected locks) must also last the retail cover days
+(NJ 14 / CA 10). The shortfall is locked from saleable stock first; the rest of
+the 2-month gap, if any, follows in the usual order.
 """
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
 
+from pfa_tools.core.i18n import tr
 from pfa_tools.tools.restock.models import Decision, ProductRow
 from pfa_tools.tools.restock.rules.base import RuleContext
 from pfa_tools.tools.restock.rules.cases import round_down_to_cases, round_up_to_cases
@@ -75,6 +85,12 @@ COVERAGE_FIELDS = (
     "wholesale_locked_expected",
     "wholesale_locked_expected_pending",
 )
+#: The part of it that hasn't landed.
+EXPECTED_LOCK_FIELDS = ("wholesale_locked_expected", "wholesale_locked_expected_pending")
+
+#: Days a region's usable stock must last while its expected locks are on the
+#: way — the retail cover targets of rule 1.
+BRIDGE_DAYS: Mapping[str, float] = {"NJ": 14, "CA": 10}
 
 
 @dataclass(frozen=True)
@@ -158,6 +174,12 @@ class LockAssessment:
     allocations: list[LockAllocation] = field(default_factory=list)
     decisions: list[Decision] = field(default_factory=list)
     blocked_reason: Optional[str] = None
+    #: Set when saleable stock is locked to bridge the wait for expected locks:
+    #: days the region's usable stock (coverage without them) lasts.
+    bridge_cover_days: Optional[float] = None
+    #: True when the 2-month target itself is met and only the bridge is short;
+    #: `gap` / `cover_days` then describe the bridge.
+    bridge_only: bool = False
 
     @property
     def locking_cases(self) -> int:
@@ -179,6 +201,7 @@ class LockCoverRule:
         regions: Sequence[LockRegion] = DEFAULT_REGIONS,
         cover_days: int = COVER_DAYS,
         min_region_daily: float = 0.0,
+        bridge_days: Mapping[str, float] = BRIDGE_DAYS,
     ):
         total_share = sum(r.demand_share for r in regions)
         if regions and abs(total_share - 1.0) > 0.001:
@@ -191,6 +214,8 @@ class LockCoverRule:
         #: A region selling less than this a day (its share of the last 7
         #: days) gets no new lock.
         self.min_region_daily = min_region_daily
+        #: Region name → days its usable stock must last (see module docstring).
+        self.bridge_days = dict(bridge_days)
 
     def evaluate(
         self, product: ProductRow, context: RuleContext
@@ -226,8 +251,12 @@ class LockCoverRule:
         coverage = _coverage(product, warehouses)
         required = self.cover_days * daily_demand
         gap = required - coverage
+        usable = coverage - _coverage(product, warehouses, EXPECTED_LOCK_FIELDS)
+        bridge = self._bridge(product, region, warehouses, daily_demand, coverage, usable)
         if gap <= 0:
-            return None
+            if not bridge:
+                return None
+            return self._bridge_assessment(product, region, daily_demand, coverage, usable, bridge)
 
         cover_days = coverage / daily_demand
         need_cases, _ = round_up_to_cases(gap, product.case_pack)
@@ -237,8 +266,9 @@ class LockCoverRule:
             need_cases=need_cases or 0,
             cover_days=cover_days,
             allocations=self._allocate(
-                product, warehouses, need_cases, cover_days, context
+                product, warehouses, need_cases, cover_days, context, bridge
             ),
+            bridge_cover_days=usable / daily_demand if bridge else None,
         )
 
         if assessment.locking_cases == 0:
@@ -281,6 +311,96 @@ class LockCoverRule:
         ]
         return assessment
 
+    def _bridge(
+        self,
+        product: ProductRow,
+        region: LockRegion,
+        warehouses: Sequence[str],
+        daily_demand: float,
+        coverage: float,
+        usable: float,
+    ) -> list[LockAllocation]:
+        """Saleable stock to lock while expected locks are on the way.
+
+        Nothing when the region holds no expected locks: then coverage *is*
+        what it can use, and the 2-month target already handles it."""
+        if coverage <= usable:
+            return []
+        short = self.bridge_days.get(region.name, 0.0) * daily_demand - usable
+        if short <= 0:
+            return []
+        remaining, _ = round_up_to_cases(short, product.case_pack)
+        out: list[LockAllocation] = []
+        for warehouse in warehouses:
+            available = product.warehouses[warehouse].wholesale_saleable
+            cases, _ = round_down_to_cases(available, product.case_pack)
+            take = min(cases or 0, remaining or 0)
+            if take > 0:
+                out.append(
+                    LockAllocation(
+                        warehouse=warehouse,
+                        pool=POOL_ON_HAND,
+                        cases=take,
+                        quantity=float(take * product.case_pack),
+                        available=available,
+                    )
+                )
+                remaining -= take
+        return out
+
+    def _bridge_assessment(
+        self,
+        product: ProductRow,
+        region: LockRegion,
+        daily_demand: float,
+        coverage: float,
+        usable: float,
+        allocations: list[LockAllocation],
+    ) -> LockAssessment:
+        """The 2-month target is met, but only on paper: lock the bridge."""
+        days = self.bridge_days[region.name]
+        required = days * daily_demand
+        gap = required - usable
+        cover_days = usable / daily_demand
+        need_cases, _ = round_up_to_cases(gap, product.case_pack)
+        locking = sum(a.quantity for a in allocations)
+        decisions = [
+            Decision(
+                sku=product.sku,
+                product_id=product.product_id,
+                action=ACTION,
+                quantity=a.quantity,
+                quantity_cases=a.cases,
+                from_warehouse=a.warehouse,
+                to_warehouse=region.name,
+                rule_id=self.rule_id,
+                source_pool=a.pool,
+                reason=_bridge_reason(region, a, cover_days, days, daily_demand, coverage - usable, gap),
+                details={
+                    "cover_days": round(cover_days, 2),
+                    "required_days": float(days),
+                    "daily_demand": round(daily_demand, 2),
+                    "available": round(usable, 2),
+                    "required": round(required, 2),
+                    "shortfall": round(gap, 2),
+                    "need_cases": need_cases or 0,
+                    "unfilled": round(max(gap - locking, 0.0), 2),
+                    "source_available": a.available,
+                },
+            )
+            for a in allocations
+        ]
+        return LockAssessment(
+            region=region.name,
+            gap=gap,
+            need_cases=need_cases or 0,
+            cover_days=cover_days,
+            allocations=allocations,
+            decisions=decisions,
+            bridge_cover_days=cover_days,
+            bridge_only=True,
+        )
+
     def _allocate(
         self,
         product: ProductRow,
@@ -288,6 +408,7 @@ class LockCoverRule:
         need_cases: Optional[int],
         cover_days: float,
         context: RuleContext,
+        bridge: Sequence[LockAllocation] = (),
     ) -> list[LockAllocation]:
         if not need_cases:
             return []
@@ -296,8 +417,10 @@ class LockCoverRule:
             w: _expected_pools(product, w, cover_days, context) for w in warehouses
         }
 
+        # The bridge comes first; it counts toward the 2-month need.
+        bridged = {a.warehouse: a.cases for a in bridge}
         allocations: list[LockAllocation] = []
-        remaining = need_cases
+        remaining = max(need_cases - sum(bridged.values()), 0)
         for pool in POOL_ORDER:
             for warehouse in warehouses:
                 pools = expected[warehouse]
@@ -317,7 +440,9 @@ class LockCoverRule:
                     available = product.warehouses[warehouse].wholesale_saleable
                     eta_unknown = False
                 cases, _ = round_down_to_cases(available, product.case_pack)
-                take = min(cases or 0, remaining)
+                first = bridged.get(warehouse, 0) if pool == POOL_ON_HAND else 0
+                extra_cases = min((cases or 0) - first, remaining)
+                take = first + extra_cases
                 if take > 0:
                     allocations.append(
                         LockAllocation(
@@ -330,18 +455,18 @@ class LockCoverRule:
                             **extra,
                         )
                     )
-                    remaining -= take
-                if remaining == 0:
-                    return allocations
+                    remaining -= extra_cases
         return allocations
 
 
-def _coverage(product: ProductRow, warehouses: Iterable[str]) -> float:
+def _coverage(
+    product: ProductRow, warehouses: Iterable[str], fields: Sequence[str] = COVERAGE_FIELDS
+) -> float:
     return sum(
         getattr(product.warehouses[w], field_name)
         for w in warehouses
         if w in product.warehouses
-        for field_name in COVERAGE_FIELDS
+        for field_name in fields
     )
 
 
@@ -442,7 +567,32 @@ def _reason(
     )
     if allocation.eta_unknown:
         text += f" ({ETA_UNKNOWN})"
+    if allocation.pool == POOL_ON_HAND and assessment.bridge_cover_days is not None:
+        text += tr(
+            f"；期货锁定还没到货，现有库存只够 {assessment.bridge_cover_days:,.1f} 天，锁好后调到电商仓",
+            f"; expected locks haven't landed and usable stock lasts {assessment.bridge_cover_days:,.1f} days — transfer to e-com once locked",
+        )
     return text
+
+
+def _bridge_reason(
+    region: LockRegion,
+    allocation: LockAllocation,
+    cover_days: float,
+    days: float,
+    daily_demand: float,
+    expected_locked: float,
+    gap: float,
+) -> str:
+    return tr(
+        f"{region.name} 期货已锁 {expected_locked:,.0f} 件但还没到货；电商仓 + 已锁现货只够 {cover_days:,.1f} 天"
+        f"（需要 {days:,.0f} 天，日需求 {daily_demand:,.1f} 件），缺 {gap:,.0f} 件；"
+        f"先从 {allocation.warehouse} 批发现货锁 {allocation.cases:,} 箱，锁好后调到电商仓",
+        f"{region.name} has {expected_locked:,.0f} pcs locked on expected stock that hasn't landed; e-com + on-hand "
+        f"locks cover {cover_days:,.1f} days vs {days:,.0f} required ({daily_demand:,.1f}/day), short {gap:,.0f} pcs; "
+        f"lock {allocation.cases:,} case{'s' if allocation.cases != 1 else ''} of saleable stock at "
+        f"{allocation.warehouse}, then transfer to e-com",
+    )
 
 
 def arrival_lookup_candidates(
