@@ -10,7 +10,7 @@ import uuid
 from typing import Callable, Optional
 
 from pfa_tools.core.i18n import tr
-from pfa_tools.integrations.my168.client import My168Client
+from pfa_tools.integrations.my168.client import My168Client, My168Error
 
 Progress = Callable[[str, int, int], None]
 
@@ -110,6 +110,7 @@ def create(client: My168Client, entries: list[dict], shop_id: str, progress: Opt
     (or that my168 refuses) is reported and skipped."""
     label = tr("在 my168 创建商品", "Creating products in my168")
     catalog: dict[str, Optional[dict]] = {}
+    refused: dict[str, str] = {}  # retail SKU → my168's error for it
     results = []
     for n, e in enumerate(entries):
         if progress:
@@ -119,9 +120,16 @@ def create(client: My168Client, entries: list[dict], shop_id: str, progress: Opt
         for item, _ in comps:
             key = retail(item).upper()
             if key not in catalog:
-                catalog[key] = client.product_by_number(retail(item))
+                try:
+                    catalog[key], refused[key] = client.product_by_number(retail(item)), ""
+                except My168Error as exc:
+                    if exc.is_auth_error:
+                        raise
+                    # my168 answers some unknown SKUs with an error (1001 "no
+                    # such product under the current company"), not with null.
+                    catalog[key], refused[key] = None, str(exc)
             if not catalog[key]:
-                unknown.append(retail(item))
+                unknown.append(f"{retail(item)} ({refused[key]})" if refused[key] else retail(item))
         if unknown:
             results.append({"sku_id": e["sku_id"], "ok": False,
                             "message": tr(f"my168 找不到零售 SKU：{', '.join(unknown)}",
