@@ -25,6 +25,9 @@ from pfa_tools.tools.temu_management.shipping.models import Batch, Order, Packag
 #: After a label upload, how often and how far apart to look for my168 attaching it.
 LABEL_CHECKS = 5
 LABEL_CHECK_SECONDS = 4.0
+#: The same for finding an order just imported.
+IMPORT_CHECKS = 5
+IMPORT_CHECK_SECONDS = 3.0
 
 Progress = Callable[[str, int, int], None]
 G_PER_LB = 453.59237
@@ -394,10 +397,20 @@ def submit(batch_id: str, progress: Progress = _noop) -> Batch:
             store.save_file(batch.id, "my168-import.xlsx", xlsx)
             result = client.import_orders(xlsx, f"temu-{batch.id}.xlsx") or {}
             failed = _fail_rows(client.download(result["failFileUrl"])) if result.get("failFileUrl") else {}
-            for i, o in enumerate(todo):
-                progress(tr("核对导入结果", "Checking the import"), i, len(todo))
+            for o in todo:
                 o.error = failed.get(o.order_id, "")
-                _sync_status(o, client.order_by_number(o.order_id))
+            # An imported order can take a few seconds to be found. One given
+            # up on here would get no label, so look again before that.
+            for attempt in range(IMPORT_CHECKS):
+                waiting = [o for o in todo if not o.imported and not o.error]
+                if not waiting:
+                    break
+                if attempt:
+                    time.sleep(IMPORT_CHECK_SECONDS)
+                for i, o in enumerate(waiting):
+                    progress(tr("核对导入结果", "Checking the import"), i, len(waiting))
+                    _sync_status(o, client.order_by_number(o.order_id))
+            for o in todo:
                 if not o.imported and not o.error:
                     o.error = tr("导入后在 my168 里找不到这张单", "Not found in my168 after the import")
         need_label = [o for o in candidates if o.imported and not o.labeled]

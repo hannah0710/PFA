@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from pfa_tools.api.main import create_app
 from pfa_tools.integrations.my168 import client as api
+from pfa_tools.integrations.my168.client import My168Error
 from pfa_tools.tools.temu_management import catalog, store as catalog_store
 from pfa_tools.tools.temu_management.shipping import service
 
@@ -224,6 +225,32 @@ def test_my168_products(monkeypatch):
     assert status["200000000000001"] == "exists"
 
 
+def test_a_sku_my168_refuses_does_not_stop_the_other_products(monkeypatch):
+    """my168 answers some unknown SKUs with an error instead of null."""
+    class Refusing(FakeMy168):
+        def product_by_number(self, number):
+            if number == "NOPE1-A":
+                self.weight_lookups.append(number)
+                raise My168Error(1001, "There is no such product under the current company.")
+            return super().product_by_number(number)
+
+    fake = Refusing()
+    monkeypatch.setattr(service, "my168_client", lambda progress=None: fake)
+    _sheet([
+        [1, "200000000000002", "Unknown *1", "NOPE1", 1, "same *1"],
+        [2, "200000000000004", "Unknown *2", "NOPE1", 2, "same *2"],
+        [3, "200000000000001", "OS140-W *3", "OS140-W", 3, "same *3"],
+    ])
+    service.check_products()
+    out = service.create_products(["200000000000001", "200000000000002", "200000000000004"])
+    assert [c["number"] for c in fake.added] == ["200000000000001"]
+    failed = [r for r in out["results"] if not r["ok"]]
+    assert [r["sku_id"] for r in failed] == ["200000000000002", "200000000000004"]
+    assert all("NOPE1-A" in r["message"] and "no such product" in r["message"] for r in failed)
+    assert fake.weight_lookups.count("NOPE1-A") == 1  # asked once, not per listing
+    assert {r["sku_id"]: r["status"] for r in out["rows"]}["200000000000001"] == "exists"
+
+
 class SlowLabels(FakeMy168):
     """my168 attaches the uploaded label only on the second look."""
 
@@ -263,6 +290,34 @@ def test_a_label_attached_a_little_later_is_waited_for(monkeypatch):
     # Reading my168 again later keeps the warehouse it went in with.
     b = service.prepare(b.id)
     assert b.order("PO-1").warehouse == "NJ(Heller)" and b.order("PO-1").warehouse_note == "已在 my168"
+
+
+def test_an_order_found_a_little_after_its_import_still_gets_its_label(monkeypatch):
+    class SlowImport(FakeMy168):
+        """Just after the import, my168 doesn't find the order the first time."""
+        looks = 0
+
+        def order_by_number(self, number):
+            o = self.orders.get(number)
+            if o:
+                self.looks += 1
+                if self.looks == 1:
+                    return None
+            return o
+
+    fake = SlowImport()
+    monkeypatch.setattr(service, "my168_client", lambda progress=None: fake)
+    monkeypatch.setattr(service, "IMPORT_CHECK_SECONDS", 0)
+    listings = _sheet([[1, "159880157595467", "OS140-K *2", "OS140-K", 2, "same *2"]])
+    catalog_store.update_listing(listings["159880157595467"]["id"],
+                                 {"length_in": 7, "width_in": 4, "height_in": 2, "weight_lb": 0, "weight_oz": 6.4})
+    b = service.create_batch(_xlsx([_row("PO-1", "i1", "159880157595467", 1, state="GA")]), "x.xlsx")
+    b = service.prepare(b.id, read_stock=True)
+    service.attach_labels(b.id, _pdf(["label SPX 0001"]),
+                          _xlsx([_row("PO-1", "i1", "159880157595467", 1, tracking="SPX0001", to_ship=0)]))
+    o = service.submit(b.id).order("PO-1")
+    assert o.imported and o.labeled and o.error == ""
+    assert len(fake.imported) == 1 and fake.waybills == 1
 
 
 def test_piece_weights_are_read_only_for_listings_without_a_weight(monkeypatch):
