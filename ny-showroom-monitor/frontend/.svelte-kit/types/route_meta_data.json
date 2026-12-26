@@ -1,0 +1,9 @@
+{
+	"/": [
+		"src/routes/+layout.ts",
+		"src/routes/+layout.ts"
+	],
+	"/sku/[sku]": [
+		"src/routes/+layout.ts"
+	]
+}
